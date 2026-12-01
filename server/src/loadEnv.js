@@ -1,28 +1,22 @@
-/**
- * Validates required environment variables on startup.
- */
+import dotenv from 'dotenv'
 
-import dotenv from 'dotenv';
-dotenv.config();
+dotenv.config()
 
 const REQUIRED = [
-  { key: 'JWT_SECRET',    minLength: 32, message: 'Must be at least 32 characters. Generate with: node -e "console.log(require(\'crypto\').randomBytes(48).toString(\'hex\'))"' },
-  { key: 'DATABASE_URL',  minLength: 10, message: 'Must be a valid PostgreSQL connection string.' },
-  { key: 'CLIENT_URL',    minLength: 1,  message: 'Must be the URL of the frontend app (e.g. http://localhost:5173).' },
-];
+  { key: 'JWT_SECRET', minLength: 32, hint: 'Must be at least 32 characters.' },
+  { key: 'DATABASE_URL', minLength: 10, hint: 'Must be a valid PostgreSQL connection string.' },
+  { key: 'CLIENT_URL', minLength: 1, hint: 'Must be the frontend origin URL.' },
+]
 
-const errors = [];
+const missing = REQUIRED.filter(({ key, minLength }) => {
+  const val = process.env[key]
+  return !val || val.trim().length < minLength
+})
 
-for (const { key, minLength, message } of REQUIRED) {
-  const value = process.env[key];
-  if (!value || value.trim().length < minLength) {
-    errors.push(`  ✗ ${key}: ${message}`);
+if (missing.length > 0) {
+  console.error('Environment validation failed:')
+  for (const { key, hint } of missing) {
+    console.error(`  - ${key}: ${hint}`)
   }
-}
-
-if (errors.length > 0) {
-  console.error('\n[startup] Environment validation failed — server will not start:\n');
-  errors.forEach(e => console.error(e));
-  console.error('\nFix the above variables in your .env file and restart.\n');
-  process.exit(1);
+  process.exit(1)
 }

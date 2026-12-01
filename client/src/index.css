@@ -1,30 +1,27 @@
-/* ============================================================
-   CollabDocs — Global Styles
-   ============================================================ */
-
-/* 1. FONT IMPORT ------------------------------------------- */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-/* 2. DESIGN TOKENS ----------------------------------------- */
 :root {
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-serif: 'Newsreader', Georgia, serif;
   --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
-  
-  /* Brand Accent */
-  --brand: #2563eb; /* blue-600 */
+  --brand: #0f766e;
+  color-scheme: light;
 }
 
-/* 3. BASE STYLES -------------------------------------------- */
+.dark {
+  --brand: #14b8a6;
+  color-scheme: dark;
+}
+
 @layer base {
   *, *::before, *::after {
     box-sizing: border-box;
   }
 
   html {
+    @apply bg-[#faf9f5] text-stone-900 dark:bg-[#111110] dark:text-stone-100;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -32,99 +29,198 @@
   }
 
   body {
-    @apply bg-white text-zinc-900 dark:bg-[#0e0e11] dark:text-zinc-100;
-    transition: background-color 0.15s ease, color 0.15s ease;
+    @apply bg-[#faf9f5] text-stone-900 dark:bg-[#111110] dark:text-stone-100;
   }
 
   ::selection {
-    background: rgba(37, 99, 235, 0.2);
+    background: rgba(15, 118, 110, 0.16);
   }
   .dark ::selection {
-    background: rgba(96, 165, 250, 0.3);
+    background: rgba(20, 184, 166, 0.25);
   }
 }
 
-/* 4. TIPTAP EDITOR PROSE — LIGHT MODE --------------------- */
+html.theme-no-transition,
+html.theme-no-transition *,
+html.theme-no-transition *::before,
+html.theme-no-transition *::after {
+  transition: none !important;
+}
+
+html.theme-transition,
+html.theme-transition *,
+html.theme-transition *::before,
+html.theme-transition *::after {
+  transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, box-shadow !important;
+  transition-duration: 240ms !important;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  transition-delay: 0s !important;
+}
+
+@keyframes theme-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+::view-transition-old(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  animation: theme-fade-in 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  mix-blend-mode: normal;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.theme-transition,
+  html.theme-transition *,
+  html.theme-transition *::before,
+  html.theme-transition *::after {
+    transition: none !important;
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none !important;
+  }
+}
+
 .ProseMirror {
   outline: none;
-  min-height: calc(100vh - 300px);
+  min-height: calc(100vh - 340px);
   font-family: var(--font-sans);
-  font-size: 1.0625rem;
-  line-height: 1.65;
-  color: #27272a; /* zinc-800 */
+  font-size: 1.035rem;
+  line-height: 1.72;
+  color: #292524;
 }
 
 .ProseMirror p {
-  margin-bottom: 1em;
+  margin-bottom: 0.9em;
 }
 
 .ProseMirror h1 {
-  font-size: 2.25rem;
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-  margin-top: 1.75em;
-  margin-bottom: 0.75em;
-  color: #09090b; /* zinc-950 */
+  font-size: 2rem;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  margin-top: 1.45em;
+  margin-bottom: 0.55em;
+  color: #1c1917;
 }
 
 .ProseMirror h2 {
-  font-size: 1.5rem;
+  font-size: 1.4rem;
   font-weight: 600;
   line-height: 1.3;
   letter-spacing: -0.015em;
-  margin-top: 1.5em;
-  margin-bottom: 0.75em;
-  color: #18181b; /* zinc-900 */
+  margin-top: 1.35em;
+  margin-bottom: 0.5em;
+  color: #1c1917;
 }
 
 .ProseMirror h3 {
   font-size: 1.125rem;
   font-weight: 600;
   line-height: 1.4;
-  letter-spacing: -0.01em;
-  margin-top: 1.25em;
-  margin-bottom: 0.5em;
-  color: #27272a; /* zinc-800 */
+  margin-top: 1.15em;
+  margin-bottom: 0.4em;
+  color: #292524;
 }
 
-.ProseMirror ul,
+.ProseMirror ul {
+  list-style-type: disc;
+  padding-left: 1.4em;
+  margin-bottom: 1em;
+}
+
 .ProseMirror ol {
-  padding-left: 1.5em;
+  list-style-type: decimal;
+  padding-left: 1.4em;
   margin-bottom: 1em;
 }
 
 .ProseMirror li {
-  margin-bottom: 0.375em;
+  margin-bottom: 0.25em;
+}
+
+.ProseMirror li p {
+  margin-bottom: 0.2em;
+}
+
+.ProseMirror ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0;
+}
+
+.ProseMirror ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+}
+
+.ProseMirror ul[data-type="taskList"] li > label {
+  flex: 0 0 auto;
+  margin-top: 0.3rem;
+  user-select: none;
+  cursor: pointer;
+}
+
+.ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"] {
+  accent-color: var(--brand);
+  width: 0.95rem;
+  height: 0.95rem;
+  cursor: pointer;
+  border-radius: 3px;
+}
+
+.ProseMirror ul[data-type="taskList"] li > div {
+  flex: 1 1 auto;
+}
+
+.ProseMirror ul[data-type="taskList"] li[data-checked="true"] > div {
+  text-decoration: line-through;
+  color: #78716c;
 }
 
 .ProseMirror blockquote {
-  border-left: 2px solid #e4e4e7; /* zinc-200 */
+  border-left: 2px solid #d6d3d1;
   padding-left: 1rem;
-  color: #52525b; /* zinc-500 */
+  color: #57534e;
   margin: 1.25em 0;
 }
 
+.ProseMirror hr {
+  border: none;
+  border-top: 1px solid #e7e5e4;
+  margin: 1.75em 0;
+}
+
 .ProseMirror code {
-  background: #f4f4f5; /* zinc-100 */
-  color: #18181b;
+  background: #f5f5f4;
+  color: #1c1917;
   border-radius: 4px;
-  padding: 0.2em 0.4em;
+  padding: 0.15em 0.36em;
   font-size: 0.85em;
   font-family: var(--font-mono);
 }
 
 .ProseMirror pre {
-  background: #09090b; /* zinc-950 */
-  color: #f4f4f5;
+  background: #1c1917;
+  color: #f5f5f4;
   border-radius: 6px;
-  padding: 1rem 1.25rem;
+  padding: 0.95rem 1.15rem;
   overflow-x: auto;
-  margin: 1.5em 0;
+  margin: 1.25em 0;
   font-family: var(--font-mono);
-  font-size: 0.9em;
-  line-height: 1.5;
+  font-size: 0.86em;
+  line-height: 1.55;
 }
+
 .ProseMirror pre code {
   background: transparent;
   color: inherit;
@@ -133,115 +229,76 @@
 
 .ProseMirror strong {
   font-weight: 600;
-  color: #09090b;
+  color: #1c1917;
 }
 
 .ProseMirror a {
   color: var(--brand);
-  text-decoration: none;
-  border-bottom: 1px solid transparent;
-  transition: border-color 0.15s ease;
-}
-.ProseMirror a:hover {
-  border-bottom-color: var(--brand);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
 
-/* Placeholder */
 .ProseMirror p.is-editor-empty:first-child::before,
 .ProseMirror[data-placeholder]:empty::before {
   content: attr(data-placeholder);
   float: left;
-  color: #a1a1aa; /* zinc-400 */
+  color: #a8a29e;
   pointer-events: none;
   height: 0;
 }
 
-/* 5. TIPTAP EDITOR PROSE — DARK MODE ---------------------- */
-.dark .ProseMirror { color: #d4d4d8; /* zinc-300 */ }
-.dark .ProseMirror h1, 
-.dark .ProseMirror h2 { color: #fafafa; /* zinc-50 */ }
+.dark .ProseMirror { color: #d6d3d1; }
+.dark .ProseMirror h1,
+.dark .ProseMirror h2 { color: #fafaf9; }
 .dark .ProseMirror h3,
-.dark .ProseMirror strong { color: #f4f4f5; /* zinc-100 */ }
-
+.dark .ProseMirror strong { color: #f5f5f4; }
 .dark .ProseMirror blockquote {
-  border-left-color: #27272a; /* zinc-800 */
-  color: #a1a1aa; /* zinc-400 */
+  border-left-color: #44403c;
+  color: #a8a29e;
 }
-
+.dark .ProseMirror hr {
+  border-top-color: #292524;
+}
 .dark .ProseMirror code {
-  background: #27272a;
-  color: #f4f4f5;
+  background: #292524;
+  color: #f5f5f4;
 }
-
-.dark .ProseMirror pre { 
-  background: #000000;
-  border: 1px solid #27272a;
+.dark .ProseMirror pre {
+  background: #0c0a09;
+  border: 1px solid #292524;
 }
-
-.dark .ProseMirror a { color: #60a5fa; } /* blue-400 */
-.dark .ProseMirror a:hover { border-bottom-color: #60a5fa; }
-
+.dark .ProseMirror a {
+  color: #2dd4bf;
+}
 .dark .ProseMirror p.is-editor-empty:first-child::before,
-.dark .ProseMirror[data-placeholder]:empty::before { color: #52525b; /* zinc-500 */ }
+.dark .ProseMirror[data-placeholder]:empty::before {
+  color: #57534e;
+}
 
-/* 6. DOCUMENT TITLE INPUT ---------------------------------- */
 .doc-title-input {
-  font-size: 2.25rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: 2.15rem;
+  font-weight: 600;
+  letter-spacing: -0.025em;
   line-height: 1.2;
   border: none;
   outline: none;
   background: transparent;
   width: 100%;
-  color: #09090b;
+  color: #1c1917;
   font-family: var(--font-sans);
   padding: 0;
 }
 
-.dark .doc-title-input         { color: #fafafa; }
-      .doc-title-input::placeholder { color: #a1a1aa; }
-.dark .doc-title-input::placeholder { color: #52525b; }
+.dark .doc-title-input { color: #fafaf9; }
+.doc-title-input::placeholder { color: #a8a29e; }
+.dark .doc-title-input::placeholder { color: #57534e; }
 
-/* 7. SCROLLBAR (Minimal) ----------------------------------- */
-::-webkit-scrollbar          { width: 4px; height: 4px; }
-::-webkit-scrollbar-track    { background: transparent; }
-::-webkit-scrollbar-thumb    { background: #e4e4e7; border-radius: 4px; }
-.dark ::-webkit-scrollbar-thumb { background: #27272a; }
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #d6d3d1; border-radius: 4px; }
+.dark ::-webkit-scrollbar-thumb { background: #292524; }
 
-/* 8. ANIMATIONS (Fast & Intentional) ----------------------- */
-@keyframes fade-in {
-  from { opacity: 0; }
-  to   { opacity: 1; }
-}
-.animate-fade-in {
-  animation: fade-in 0.15s ease-out forwards;
-}
-
-@keyframes slide-up-fade {
-  from { opacity: 0; transform: translateY(4px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-.animate-slide-up {
-  animation: slide-up-fade 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-/* Skeleton Loading (Subtle) */
-@keyframes shimmer {
-  0%   { background-position: -200% 0; }
-  100% { background-position:  200% 0; }
-}
-.animate-shimmer {
-  background: linear-gradient(90deg, #f4f4f5 25%, #e4e4e7 50%, #f4f4f5 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.5s infinite linear;
-}
-.dark .animate-shimmer {
-  background: linear-gradient(90deg, #18181b 25%, #27272a 50%, #18181b 75%);
-  background-size: 200% 100%;
-}
-
-/* 9. LIVE CURSORS ----------------------------------------- */
 .collaboration-cursor__caret {
   border-left: 2px solid;
   border-right: 2px solid transparent;
@@ -252,25 +309,38 @@
   pointer-events: none;
 }
 
-/* Redesigned minimal cursor flag */
 .collaboration-cursor__label {
   position: absolute;
-  top: -1.3em;
+  top: -1.35em;
   left: -1px;
   font-size: 10px;
-  font-weight: 500;
+  font-weight: 600;
   color: #fff;
   white-space: nowrap;
-  padding: 1px 4px;
+  padding: 1px 5px;
   border-radius: 3px;
   border-bottom-left-radius: 0;
   pointer-events: none;
   z-index: 40;
   opacity: 1;
-  /* Fade out after a few seconds by default unless interacted with */
-  transition: opacity 0.3s ease;
+  transition: opacity 0.25s ease;
 }
 
 .collaboration-cursor__label--hidden {
   opacity: 0;
+}
+
+@media print {
+  header, aside, nav, .print-hidden {
+    display: none !important;
+  }
+  main {
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
 }

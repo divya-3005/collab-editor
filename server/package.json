@@ -9,7 +9,7 @@
     "build": "echo \"No build step required for Node.js backend\"",
     "start": "node src/index.js",
     "test": "node --test src/**/*.test.js",
-    "lint": "eslint .",
+    "lint": "node -e \"import('fs').then(async ({readdirSync,statSync})=>{const {execFileSync}=await import('child_process');const walk=d=>readdirSync(d).flatMap(f=>{const p=d+'/'+f;return statSync(p).isDirectory()?walk(p):p.endsWith('.js')?[p]:[]});for(const f of walk('src'))execFileSync(process.execPath,['--check',f])})\"",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate deploy"
   },

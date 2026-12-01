@@ -1,16 +1,6 @@
-/**
- * Server entry point.
- *
- * Express REST API + Socket.io server for real-time collaborative editing.
- * Sequences ProseMirror steps and manages rooms, presence, and document persistence.
- */
-
-// ── Env & Core ───────────────────────────────────────────────────────────────
 import './loadEnv.js'
 import express from 'express'
 import { createServer } from 'http'
-
-// ── Third-party ──────────────────────────────────────────────────────────────
 import { Server } from 'socket.io'
 import cors from 'cors'
 import passport from 'passport'
@@ -18,61 +8,52 @@ import helmet from 'helmet'
 import rateLimit from 'express-rate-limit'
 import jwt from 'jsonwebtoken'
 
-// ── Local routes ─────────────────────────────────────────────────────────────
 import authRoutes from './routes/auth.js'
-import documentRoutes from './routes/documents.js'
+import documentRoutes, { getDocumentAccess } from './routes/documents.js'
 import googleAuthRoutes from './routes/googleAuth.js'
-
-// ── Persistence ──────────────────────────────────────────────────────────────
 import prisma from './lib/prisma.js'
-
-// ── Collaboration module ─────────────────────────────────────────────────────
 import {
+  initCollabState,
   getCollabState,
   addSteps,
   getStepsSince,
-  evictDocument
+  getFullSyncState,
+  resetDocument,
+  scheduleEviction,
 } from './ot/collab.js'
 
-// ── App & HTTP server ────────────────────────────────────────────────────────
 const app = express()
 const httpServer = createServer(app)
 
-// ── Socket.io ────────────────────────────────────────────────────────────────
 const io = new Server(httpServer, {
   cors: {
-    origin:  process.env.CLIENT_URL,
-    methods: ['GET', 'POST']
-  }
+    origin: process.env.CLIENT_URL,
+    methods: ['GET', 'POST'],
+  },
 })
 
-// ── Express middleware ───────────────────────────────────────────────────────
 app.use(helmet())
 app.use(cors({ origin: process.env.CLIENT_URL }))
 app.use(express.json({ limit: '2mb' }))
 app.use(passport.initialize())
-
-// Trust the first proxy (needed for accurate IP-based rate limiting on Render/Heroku)
 app.set('trust proxy', 1)
 
-// ── Rate limiting ─────────────────────────────────────────────────────────────
 const authLimiter = rateLimit({
-  windowMs:       15 * 60 * 1000, // 15-minute window
-  max:            15,
+  windowMs: 15 * 60 * 1000,
+  max: 25,
   standardHeaders: true,
-  legacyHeaders:  false,
-  message: { error: 'Too many attempts. Please try again later.' }
+  legacyHeaders: false,
+  message: { error: 'Too many attempts. Please try again later.' },
 })
 
 const documentLimiter = rateLimit({
-  windowMs:       60 * 1000, // 1-minute window
-  max:            120,        // generous for autosave (every 3s = 20/min per user)
+  windowMs: 60 * 1000,
+  max: 120,
   standardHeaders: true,
-  legacyHeaders:  false,
-  message: { error: 'Too many requests. Please slow down.' }
+  legacyHeaders: false,
+  message: { error: 'Too many requests. Please slow down.' },
 })
 
-// ── REST routes ───────────────────────────────────────────────────────────────
 app.get('/health', async (req, res) => {
   try {
     await prisma.$queryRaw`SELECT 1`
@@ -84,12 +65,10 @@ app.get('/health', async (req, res) => {
 
 app.get('/api/status', (req, res) => res.json({ status: 'active' }))
 
-app.use('/api/auth',         authLimiter,     authRoutes)
-app.use('/api/auth/google',  authLimiter,     googleAuthRoutes)
-app.use('/api/documents',    documentLimiter, documentRoutes)
+app.use('/api/auth', authLimiter, authRoutes)
+app.use('/api/auth/google', authLimiter, googleAuthRoutes)
+app.use('/api/documents', documentLimiter, documentRoutes)
 
-// ── WebSocket Authentication middleware ───────────────────────────────────────
-// Authenticate incoming socket connections via JWT (supports both auth and share tokens)
 io.use((socket, next) => {
   try {
     const token =
@@ -108,9 +87,10 @@ io.use((socket, next) => {
       return next()
     }
 
-    if (decoded.type === 'share') {
+    if (decoded.type === 'share' && (decoded.permission === 'view' || decoded.permission === 'edit')) {
       socket.data.documentId = decoded.documentId
       socket.data.permission = decoded.permission
+      socket.data.shareId = decoded.shareId || null
       socket.data.tokenType = 'share'
       socket.data.userId = `guest-${socket.id.slice(0, 6)}`
       return next()
@@ -122,10 +102,9 @@ io.use((socket, next) => {
   }
 })
 
-// ── Per-socket event rate limiter ─────────────────────────────────────────────
-// Tracks event counts in a 1-second sliding window per socket.
-// Prevents a buggy or malicious client from flooding the broadcast channel.
-const SOCKET_RATE_LIMIT = 60 // max events per second per socket
+const SOCKET_RATE_LIMIT = 60
+const MAX_STEPS_PER_BATCH = 200
+const roomChatHistory = new Map()
 
 function makeRateLimiter() {
   let count = 0
@@ -142,38 +121,67 @@ function makeRateLimiter() {
   }
 }
 
-// ── Socket.io real-time events ────────────────────────────────────────────────
 io.on('connection', (socket) => {
   const rateLimiter = makeRateLimiter()
 
-  // ── Room management ───────────────────────────────────────────────────────
-  // A "room" maps 1:1 to a documentId; broadcasts only reach relevant clients.
-  socket.on('join-document', (payload) => {
+  socket.on('join-document', async (payload) => {
     try {
       if (!rateLimiter()) return
 
       const documentId = typeof payload === 'string' ? payload : payload?.documentId
-      const user       = typeof payload === 'object'  ? payload?.user : null
+      const user = typeof payload === 'object' ? payload?.user : null
 
-      if (!documentId) return
+      if (!documentId || typeof documentId !== 'string') return
 
-      // Enforce document scope for share tokens
-      if (socket.data.tokenType === 'share' && socket.data.documentId !== documentId) {
-        return socket.emit('error', 'Unauthorized document access')
+      let document = null
+      let canEdit = false
+
+      if (socket.data.tokenType === 'share') {
+        if (socket.data.documentId !== documentId) {
+          return socket.emit('collab-error', { error: 'Unauthorized document access' })
+        }
+        if (socket.data.shareId) {
+          try {
+            const link = await prisma.shareLink.findUnique({ where: { id: socket.data.shareId } })
+            if (!link || link.revoked || link.expiresAt < new Date()) {
+              return socket.emit('collab-error', { error: 'Share link expired or revoked' })
+            }
+          } catch (err) {
+            if (err?.code !== 'P2021' && err?.code !== 'P2022') throw err
+          }
+        }
+        document = await prisma.document.findUnique({ where: { id: documentId } })
+        if (!document) return socket.emit('collab-error', { error: 'Document not found' })
+        canEdit = socket.data.permission === 'edit'
+      } else {
+        const access = await getDocumentAccess(documentId, socket.data.userId)
+        if (!access.document || !access.role) {
+          return socket.emit('collab-error', { error: 'Access denied' })
+        }
+        document = access.document
+        canEdit = access.role === 'owner' || access.role === 'edit'
       }
 
       socket.join(documentId)
       socket.data.currentDocumentId = documentId
+      socket.data.canEdit = canEdit
 
       if (user) {
-        socket.data.user = { ...user, userId: socket.data.userId }
-        socket.to(documentId).emit('user-joined', { socketId: socket.id, ...user })
+        socket.data.user = {
+          name: String(user.name || 'Collaborator').slice(0, 50),
+          color: String(user.color || '#0f766e'),
+          userId: socket.data.userId,
+        }
+        socket.to(documentId).emit('user-joined', { socketId: socket.id, ...socket.data.user })
       }
 
-      // Send the current collaboration version so the client knows what steps
-      // it may have missed (used in reconnect logic).
-      const state = getCollabState(documentId)
-      socket.emit('collab-init', { version: state.version })
+      initCollabState(documentId, document.content)
+      socket.emit('collab-init', getFullSyncState(documentId))
+
+      const history = roomChatHistory.get(documentId) || []
+      if (history.length > 0) {
+        socket.emit('chat-history', history)
+      }
 
       const count = io.sockets.adapter.rooms.get(documentId)?.size || 0
       io.to(documentId).emit('user-count', count)
@@ -182,11 +190,10 @@ io.on('connection', (socket) => {
     }
   })
 
-  // ── Presence ──────────────────────────────────────────────────────────────
   socket.on('get-presence', (documentId) => {
     try {
       if (!rateLimiter()) return
-      if (!documentId) return
+      if (!documentId || socket.data.currentDocumentId !== documentId) return
 
       const room = io.sockets.adapter.rooms.get(documentId)
       if (!room) return
@@ -205,137 +212,147 @@ io.on('connection', (socket) => {
     }
   })
 
-  // ── Collaboration step protocol ───────────────────────────────────────────
-  // Clients send serialized ProseMirror steps via this event.
-  //
-  // Payload: { documentId, version, steps: StepJSON[], clientID }
-  //
-  // The server:
-  //  1. Checks the client's version matches the current server version.
-  //     If the client is behind, it rejects and asks the client to catch up.
-  //  2. Appends the steps with monotonically increasing version numbers.
-  //  3. Broadcasts the steps to all peers so they can apply them.
-  //  4. Acknowledges the sender with the new version.
-  //
-  // Conflict resolution is handled entirely on the client using
-  // @tiptap/pm/collab (receiveTransaction + sendableSteps). The server is a
-  // pure step sequencer — it does not interpret step content.
   socket.on('collab-steps', ({ documentId, version, steps, clientID }) => {
     try {
       if (!rateLimiter()) return
-      if (!documentId || !Array.isArray(steps) || steps.length === 0) return
-
-      // Read-only share link users cannot push edits
-      if (socket.data.tokenType === 'share' && socket.data.permission !== 'edit') {
-        return
-      }
+      if (!documentId || socket.data.currentDocumentId !== documentId) return
+      if (!socket.data.canEdit) return
+      if (!Array.isArray(steps) || steps.length === 0 || steps.length > MAX_STEPS_PER_BATCH) return
+      if (!steps.every(s => s && typeof s === 'object' && typeof s.stepType === 'string')) return
 
       const state = getCollabState(documentId)
 
-      // Version mismatch: client is behind. Tell them to sync first.
       if (version !== state.version) {
         const missing = getStepsSince(documentId, version)
-        socket.emit('collab-sync', {
-          version:  state.version,
-          steps:    missing.steps,
-          clientIDs: missing.clientIDs
-        })
+        if (missing.needsFullSync) {
+          socket.emit('collab-sync', {
+            ...getFullSyncState(documentId),
+            needsFullSync: true,
+          })
+        } else {
+          socket.emit('collab-sync', {
+            version: missing.currentVersion,
+            baseVersion: missing.baseVersion,
+            steps: missing.steps,
+            clientIDs: missing.clientIDs,
+            needsFullSync: false,
+          })
+        }
         return
       }
 
-      // Append steps and advance version
       const newVersion = addSteps(documentId, steps, clientID)
+      const clientIDs = steps.map(() => clientID)
 
-      // Broadcast to peers (everyone except the sender)
-      socket.to(documentId).emit('collab-steps', {
-        version:   newVersion,
+      // Emit to everyone including sender so prosemirror-collab confirms unconfirmed steps.
+      io.to(documentId).emit('collab-steps', {
+        version: newVersion,
         steps,
-        clientID
+        clientIDs,
       })
-
-      // Acknowledge the sender
-      socket.emit('collab-ack', { version: newVersion })
     } catch (err) {
       console.error('collab-steps error:', err.message)
     }
   })
 
-  // ── Collab reconnect / catch-up ───────────────────────────────────────────
-  // When a client reconnects after a network drop, it sends its last known
-  // version. The server responds with all steps since that version.
   socket.on('collab-catch-up', ({ documentId, version }) => {
     try {
       if (!rateLimiter()) return
-      if (!documentId) return
+      if (!documentId || socket.data.currentDocumentId !== documentId) return
 
       const missing = getStepsSince(documentId, version)
+      if (missing.needsFullSync) {
+        socket.emit('collab-sync', {
+          ...getFullSyncState(documentId),
+          needsFullSync: true,
+        })
+        return
+      }
+
       socket.emit('collab-sync', {
-        version:   missing.currentVersion,
-        steps:     missing.steps,
-        clientIDs: missing.clientIDs
+        version: missing.currentVersion,
+        baseVersion: missing.baseVersion,
+        steps: missing.steps,
+        clientIDs: missing.clientIDs,
+        needsFullSync: false,
       })
     } catch (err) {
       console.error('collab-catch-up error:', err.message)
     }
   })
 
-  // ── Live cursor positions ─────────────────────────────────────────────────
+  socket.on('collab-resync', ({ documentId }) => {
+    try {
+      if (!rateLimiter()) return
+      if (!documentId || socket.data.currentDocumentId !== documentId) return
+      socket.emit('collab-init', getFullSyncState(documentId))
+    } catch (err) {
+      console.error('collab-resync error:', err.message)
+    }
+  })
+
   socket.on('cursor-move', ({ documentId, position, name, color }) => {
     try {
       if (!rateLimiter()) return
-      if (!documentId) return
+      if (!documentId || socket.data.currentDocumentId !== documentId) return
+      if (typeof position !== 'number') return
 
       socket.to(documentId).emit('cursor-move', {
         socketId: socket.id,
         position,
-        name,
-        color
+        name: socket.data.user?.name || name || 'Collaborator',
+        color: socket.data.user?.color || color || '#0f766e',
       })
     } catch (err) {
       console.error('cursor-move error:', err.message)
     }
   })
 
-  // ── Document Room Chat ────────────────────────────────────────────────────
   socket.on('doc-chat', ({ documentId, text, sender, color }) => {
     try {
       if (!rateLimiter()) return
-      if (!documentId || !text?.trim()) return
+      if (!documentId || socket.data.currentDocumentId !== documentId) return
+      if (typeof text !== 'string' || !text.trim()) return
 
-      const cleanText = text.trim().slice(0, 500)
-      io.to(documentId).emit('doc-chat', {
+      const msg = {
         id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        text: cleanText,
-        sender: sender || 'Collaborator',
-        color: color || '#2563eb',
-        timestamp: Date.now()
-      })
+        text: text.trim().slice(0, 500),
+        sender: socket.data.user?.name || sender || 'Collaborator',
+        color: socket.data.user?.color || color || '#0f766e',
+        timestamp: Date.now(),
+      }
+
+      const history = roomChatHistory.get(documentId) || []
+      history.push(msg)
+      if (history.length > 50) history.shift()
+      roomChatHistory.set(documentId, history)
+
+      io.to(documentId).emit('doc-chat', msg)
     } catch (err) {
       console.error('doc-chat error:', err.message)
     }
   })
 
-  // ── Version restore broadcast ─────────────────────────────────────────────
-  // Emitted by a client (via useVersionHistory) after a successful REST restore.
-  // The server resets the in-memory collab state for this document (so all
-  // version counters go back to 0) and broadcasts `collab-reset` to all peers
-  // so they reload and re-join with the fresh document content.
-  socket.on('collab-restore', ({ documentId }) => {
+  socket.on('collab-restore', async ({ documentId }) => {
     try {
       if (!rateLimiter()) return
-      if (!documentId) return
+      if (!documentId || socket.data.currentDocumentId !== documentId) return
+      if (!socket.data.canEdit) return
 
-      // Evict and re-create the collab state → version resets to 0
-      evictDocument(documentId)
+      const doc = await prisma.document.findUnique({ where: { id: documentId } })
+      if (!doc) return
 
-      // Tell all peers (including the restorer) to reload
-      io.to(documentId).emit('collab-reset')
+      resetDocument(documentId, doc.content)
+      io.to(documentId).emit('collab-reset', {
+        content: doc.content,
+        title: doc.title,
+        version: 0,
+      })
     } catch (err) {
       console.error('collab-restore error:', err.message)
     }
   })
 
-  // ── Disconnect handling ───────────────────────────────────────────────────
   socket.on('disconnecting', () => {
     try {
       for (const room of socket.rooms) {
@@ -344,44 +361,35 @@ io.on('connection', (socket) => {
         const newCount = Math.max(0, currentSize - 1)
         io.to(room).emit('user-count', newCount)
         socket.to(room).emit('user-left', socket.id)
+        if (newCount === 0) {
+          scheduleEviction(room, 30_000, () => roomChatHistory.delete(room))
+        }
       }
     } catch (err) {
       console.error('disconnecting error:', err.message)
     }
   })
-
-  socket.on('disconnect', () => {
-    console.log('user disconnected:', socket.id)
-  })
 })
 
-// ── Start ─────────────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 3001
 httpServer.listen(PORT, () => {
   console.log(`server running on port ${PORT}`)
 })
 
-// ── Graceful shutdown ──────────────────────────────────────────────────────────
 const shutdown = () => {
-  console.log('SIGTERM received — shutting down gracefully…')
   io.close(() => {
-    httpServer.close(() => {
-      console.log('Server closed.')
-      process.exit(0)
-    })
+    httpServer.close(() => process.exit(0))
   })
   setTimeout(() => process.exit(1), 10_000)
 }
 process.on('SIGTERM', shutdown)
-process.on('SIGINT',  shutdown)
+process.on('SIGINT', shutdown)
 
-// ── Unhandled error safety nets ────────────────────────────────────────────────
-// Log and exit — continuing after an uncaught exception risks undefined state.
 process.on('uncaughtException', (err) => {
-  console.error('UNCAUGHT EXCEPTION — shutting down:', err)
+  console.error('Uncaught exception:', err)
   process.exit(1)
 })
 process.on('unhandledRejection', (reason) => {
-  console.error('UNHANDLED REJECTION:', reason)
+  console.error('Unhandled rejection:', reason)
   process.exit(1)
 })

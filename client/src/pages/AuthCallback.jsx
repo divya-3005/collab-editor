@@ -1,21 +1,3 @@
-/**
- * AuthCallback.jsx — OAuth post-redirect handler.
- *
- * After a successful Google OAuth flow, the server redirects to:
- *   /auth/callback?code=<hex>&user=<JSON>
- *
- * This page:
- *  1. Reads the ?code param from the URL.
- *  2. POSTs it to POST /api/auth/google/exchange to receive the JWT in the
- *     response body (never in the URL, preventing browser-history leakage).
- *  3. Stores the token + user in localStorage and navigates to /dashboard.
- *
- * The ?user param carries display-only data (name, email) and is not trusted
- * for auth — the authoritative identity comes from the server via the exchange.
- *
- * If the code is missing or the exchange fails, the user is redirected to /login.
- */
-
 import { useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import axios from 'axios'
@@ -23,58 +5,45 @@ import axios from 'axios'
 const API = import.meta.env.VITE_API_URL || 'http://localhost:3001/api'
 
 export default function AuthCallback() {
-  const navigate      = useNavigate()
-  const hasExchanged  = useRef(false)  // guard against React 18 double-mount
+  const navigate = useNavigate()
+  const hasExchanged = useRef(false)
 
   useEffect(() => {
-    // Guard: only run the exchange once (React 18 StrictMode mounts effects twice)
     if (hasExchanged.current) return
     hasExchanged.current = true
 
     const params = new URLSearchParams(window.location.search)
-    const code   = params.get('code')
-    const user   = params.get('user')
+    const code = params.get('code')
+    const user = params.get('user')
 
     if (!code) {
-      const legacyToken = params.get('token')
-      if (legacyToken && user) {
-        localStorage.setItem('token', legacyToken)
-        localStorage.setItem('user', user)
-        navigate('/dashboard', { replace: true })
-      } else if (localStorage.getItem('token')) {
-        // Already signed in (e.g. page refresh after auth)
-        navigate('/dashboard', { replace: true })
-      } else {
-        navigate('/login', { replace: true })
-      }
+      navigate(localStorage.getItem('token') ? '/dashboard' : '/login', { replace: true })
       return
     }
 
-    // Exchange the one-time code for the JWT
     axios
       .post(`${API}/auth/google/exchange`, { code })
       .then(res => {
-        const { token } = res.data
-        localStorage.setItem('token', token)
-        // User display data comes from the ?user param (JSON-encoded)
+        localStorage.setItem('token', res.data.token)
         if (user) {
           try {
             localStorage.setItem('user', user)
-          } catch { /* non-critical — dashboard fetches user from token */ }
+          } catch {
+            // non-critical
+          }
         }
         navigate('/dashboard', { replace: true })
       })
       .catch(() => {
-        // Exchange failed (code expired, already used, or server error)
         navigate('/login', { replace: true })
       })
   }, [navigate])
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-white dark:bg-[#111318]">
+    <div className="min-h-screen flex items-center justify-center bg-[#faf9f5] dark:bg-[#111110]">
       <div className="text-center">
-        <div className="w-8 h-8 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-        <p className="text-sm text-gray-400 dark:text-gray-500">Signing you in…</p>
+        <div className="w-7 h-7 border-2 border-brand border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+        <p className="text-xs text-stone-500 dark:text-stone-400">Signing you in…</p>
       </div>
     </div>
   )

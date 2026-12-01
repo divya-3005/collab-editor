@@ -7,31 +7,32 @@ datasource db {
 }
 
 model User {
-  id        String     @id @default(uuid())
-  email     String     @unique
-  password  String
-  name      String
-  createdAt DateTime   @default(now())
-  documents Document[] @relation("owner")
+  id         String          @id @default(uuid())
+  email      String          @unique
+  password   String
+  name       String
+  createdAt  DateTime        @default(now())
+  documents  Document[]      @relation("owner")
   sharedDocs DocumentShare[]
 }
 
 model Document {
-  id         String    @id @default(uuid())
-  title      String    @default("Untitled Document")
-  content    String    @default("")
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
+  id         String            @id @default(uuid())
+  title      String            @default("Untitled Document")
+  content    String            @default("")
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
   ownerId    String
-  owner      User      @relation("owner", fields: [ownerId], references: [id], onDelete: Cascade)
+  owner      User              @relation("owner", fields: [ownerId], references: [id], onDelete: Cascade)
   shares     DocumentShare[]
+  shareLinks ShareLink[]
   versions   DocumentVersion[]
 }
 
 model DocumentVersion {
   id            String   @id @default(uuid())
   versionNumber Int
-  name          String?  // Optional custom name, e.g. "Restored from Version 3"
+  name          String?
   title         String
   content       String
   createdAt     DateTime @default(now())
@@ -40,8 +41,6 @@ model DocumentVersion {
 
   @@unique([documentId, versionNumber])
 }
-
-
 
 model DocumentShare {
   id         String   @id @default(uuid())
@@ -52,4 +51,14 @@ model DocumentShare {
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([documentId, userId])
+}
+
+model ShareLink {
+  id         String   @id @default(uuid())
+  permission String   @default("view")
+  revoked    Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  expiresAt  DateTime
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
 }
