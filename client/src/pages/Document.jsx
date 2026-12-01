@@ -44,6 +44,7 @@ export default function Document() {
   const [chatMessages, setChatMessages] = useState([])
   const [unreadChat, setUnreadChat] = useState(0)
   const [docRev, setDocRev] = useState(0)
+  const [clientID] = useState(() => `client-${Math.random().toString(36).slice(2)}`)
 
   const localUser = useMemo(() => {
     if (!token) return null
@@ -54,11 +55,9 @@ export default function Document() {
     return { name, color: USER_COLORS[idx] }
   }, [token])
 
-  const clientID = useMemo(() => `client-${Math.random().toString(36).slice(2)}`, [])
   const collabSyncedRef = useRef(false)
   const isApplyingRemote = useRef(false)
   const isPreviewing = useRef(false)
-  const sendStepsRef = useRef(null)
   const localUserRef = useRef(localUser)
   const cursorThrottleRef = useRef(null)
   const canEditRef = useRef(false)
@@ -80,12 +79,7 @@ export default function Document() {
       TaskList,
       TaskItem.configure({ nested: true }),
       LiveCursors,
-      Collaboration.configure({
-        clientID,
-        onSendSteps: () => sendStepsRef.current?.(),
-        isApplyingRemote,
-        isPreviewing,
-      }),
+      Collaboration.configure({ clientID }),
     ],
     content: '',
     editable: false,
@@ -115,7 +109,6 @@ export default function Document() {
   const { remoteUsers } = usePresence(id)
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
-    editor.storage.liveCursors.cursors = remoteUsers
     editor.view.dispatch(editor.state.tr.setMeta(cursorPluginKey, { cursors: remoteUsers }))
   }, [editor, remoteUsers])
 
@@ -140,7 +133,6 @@ export default function Document() {
   )
 
   const {
-    setShowHistoryPanel,
     versions,
     previewingVersion,
     liveHtmlSnapshot,
@@ -150,6 +142,7 @@ export default function Document() {
     previewVersion,
     exitPreview,
     restoreVersion,
+    fetchVersions,
   } = useVersionHistory(
     id,
     headers,
@@ -166,10 +159,6 @@ export default function Document() {
     if (!editor || editor.isDestroyed) return
     editor.setEditable(canEdit && !previewingVersion)
   }, [editor, canEdit, previewingVersion])
-
-  useEffect(() => {
-    if (!previewingVersion) setShowDiffView(false)
-  }, [previewingVersion])
 
   const handleRemoteReset = useCallback(({ title: nextTitle }) => {
     if (nextTitle !== undefined) setTitle(nextTitle)
@@ -203,7 +192,7 @@ export default function Document() {
     }
   }, [navigate])
 
-  const { sendPendingSteps } = useCollabSocket({
+  useCollabSocket({
     documentId: id,
     editor,
     localUser,
@@ -220,17 +209,6 @@ export default function Document() {
     onCollabError: handleCollabError,
     onSynced: markClean,
   })
-
-  useEffect(() => {
-    sendStepsRef.current = sendPendingSteps
-  }, [sendPendingSteps])
-
-  useEffect(() => {
-    setShowHistoryPanel(activeSidePanel === 'history')
-    if (activeSidePanel === 'chat') {
-      setUnreadChat(0)
-    }
-  }, [activeSidePanel, setShowHistoryPanel])
 
   useEffect(() => {
     if (!loading) {
@@ -262,7 +240,20 @@ export default function Document() {
   }
 
   const togglePanel = (panel) => {
-    setActiveSidePanel(prev => (prev === panel ? null : panel))
+    const next = activeSidePanel === panel ? null : panel
+    setActiveSidePanel(next)
+    if (next === 'chat') setUnreadChat(0)
+    if (next === 'history') fetchVersions()
+  }
+
+  const handleExitPreview = () => {
+    setShowDiffView(false)
+    exitPreview()
+  }
+
+  const handleRestoreVersion = () => {
+    setShowDiffView(false)
+    restoreVersion()
   }
 
   if (loading) {
@@ -427,7 +418,7 @@ export default function Document() {
               </button>
               <button
                 type="button"
-                onClick={exitPreview}
+                onClick={handleExitPreview}
                 className="px-2.5 py-1 text-xs font-medium text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
               >
                 Exit
@@ -435,7 +426,7 @@ export default function Document() {
               {canEdit && (
                 <button
                   type="button"
-                  onClick={restoreVersion}
+                  onClick={handleRestoreVersion}
                   className="flex items-center gap-1.5 px-3 py-1 text-xs font-medium bg-amber-600 hover:bg-amber-700 text-white rounded-md transition-colors"
                 >
                   <RotateCcw size={12} />

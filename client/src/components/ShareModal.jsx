@@ -18,10 +18,9 @@ export default function ShareModal({ docId, docTitle, headers, onClose }) {
 
   const [collaborators, setCollaborators] = useState([])
   const [shareLinks, setShareLinks] = useState([])
-  const [loadingAccess, setLoadingAccess] = useState(false)
+  const [loadingAccess, setLoadingAccess] = useState(true)
 
-  const fetchAccess = useCallback(async () => {
-    setLoadingAccess(true)
+  const refreshAccess = useCallback(async () => {
     try {
       const res = await axios.get(`${API}/documents/${docId}/access`, { headers })
       setCollaborators(res.data.collaborators || [])
@@ -34,8 +33,21 @@ export default function ShareModal({ docId, docTitle, headers, onClose }) {
   }, [docId, headers])
 
   useEffect(() => {
-    fetchAccess()
-  }, [fetchAccess])
+    let cancelled = false
+    axios.get(`${API}/documents/${docId}/access`, { headers })
+      .then((res) => {
+        if (cancelled) return
+        setCollaborators(res.data.collaborators || [])
+        setShareLinks(res.data.shareLinks || [])
+      })
+      .catch(() => {
+        // Only owners can view access controls
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingAccess(false)
+      })
+    return () => { cancelled = true }
+  }, [docId, headers])
 
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -54,7 +66,7 @@ export default function ShareModal({ docId, docTitle, headers, onClose }) {
         { headers }
       )
       setShareUrl(res.data.shareUrl)
-      fetchAccess()
+      refreshAccess()
     } catch {
       toast.error('Failed to generate share link')
     } finally {

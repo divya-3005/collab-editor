@@ -7,12 +7,6 @@ export const cursorPluginKey = new PluginKey('liveCursors')
 export const LiveCursors = Extension.create({
   name: 'liveCursors',
 
-  addStorage() {
-    return {
-      cursors: new Map(),
-    }
-  },
-
   addProseMirrorPlugins() {
     return [
       new Plugin({

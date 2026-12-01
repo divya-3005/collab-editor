@@ -38,7 +38,7 @@ export function useAutoSave(
 
   const saveDocument = useCallback(async ({ silent = false } = {}) => {
     if (!editor || editor.isDestroyed || !enabled) return
-    if (isPreviewingRef?.current) return
+    if (isPreviewingRef && isPreviewingRef.current) return
 
     setSaving(true)
     setSaveError(null)

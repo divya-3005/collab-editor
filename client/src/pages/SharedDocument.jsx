@@ -38,16 +38,15 @@ export default function SharedDocument() {
   const [unreadChat, setUnreadChat] = useState(0)
   const [docRev, setDocRev] = useState(0)
 
-  const localUser = useMemo(() => {
+  const [localUser] = useState(() => {
     const tag = Math.floor(1000 + Math.random() * 9000)
     const color = GUEST_COLORS[Math.floor(Math.random() * GUEST_COLORS.length)]
     return { name: `Guest ${tag}`, color }
-  }, [])
+  })
+  const [clientID] = useState(() => `guest-${Math.random().toString(36).slice(2)}`)
 
-  const clientID = useMemo(() => `guest-${Math.random().toString(36).slice(2)}`, [])
   const collabSyncedRef = useRef(false)
   const isApplyingRemote = useRef(false)
-  const sendStepsRef = useRef(null)
   const docIdRef = useRef(null)
   const permissionRef = useRef('view')
   const cursorThrottleRef = useRef(null)
@@ -67,11 +66,7 @@ export default function SharedDocument() {
       TaskList,
       TaskItem.configure({ nested: true }),
       LiveCursors,
-      Collaboration.configure({
-        clientID,
-        onSendSteps: () => sendStepsRef.current?.(),
-        isApplyingRemote,
-      }),
+      Collaboration.configure({ clientID }),
     ],
     content: '',
     editable: false,
@@ -129,7 +124,6 @@ export default function SharedDocument() {
   const { remoteUsers, connectedUsers } = usePresence(docId)
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
-    editor.storage.liveCursors.cursors = remoteUsers
     editor.view.dispatch(editor.state.tr.setMeta(cursorPluginKey, { cursors: remoteUsers }))
   }, [editor, remoteUsers])
 
@@ -167,7 +161,7 @@ export default function SharedDocument() {
     setError(err?.error || 'Share session invalid')
   }, [])
 
-  const { sendPendingSteps } = useCollabSocket({
+  useCollabSocket({
     documentId: docId,
     editor,
     localUser,
@@ -184,14 +178,6 @@ export default function SharedDocument() {
     onSynced: markClean,
   })
 
-  useEffect(() => {
-    sendStepsRef.current = sendPendingSteps
-  }, [sendPendingSteps])
-
-  useEffect(() => {
-    if (showChatPanel) setUnreadChat(0)
-  }, [showChatPanel])
-
   const stats = useMemo(() => {
     void docRev
     if (!editor || editor.isDestroyed) return { words: 0, readingTime: 1 }
@@ -203,6 +189,12 @@ export default function SharedDocument() {
   const handleSendChat = (text) => {
     if (!docId) return
     socket.emit('doc-chat', { documentId: docId, text })
+  }
+
+  const toggleChat = () => {
+    const next = !showChatPanel
+    setShowChatPanel(next)
+    if (next) setUnreadChat(0)
   }
 
   if (loading) {
@@ -281,7 +273,7 @@ export default function SharedDocument() {
 
             <button
               type="button"
-              onClick={() => setShowChatPanel(v => !v)}
+              onClick={toggleChat}
               className={`p-1.5 rounded relative transition-colors ${
                 showChatPanel
                   ? 'bg-stone-200 dark:bg-stone-800 text-stone-900 dark:text-stone-100'

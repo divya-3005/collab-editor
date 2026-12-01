@@ -11,9 +11,6 @@ export const Collaboration = Extension.create({
     return {
       version: 0,
       clientID: null,
-      onSendSteps: null,
-      isApplyingRemote: null,
-      isPreviewing: null,
     }
   },
 
@@ -34,22 +31,10 @@ export const Collaboration = Extension.create({
     this.storage.plugin = plugin
     return [plugin]
   },
-
-  onTransaction({ transaction }) {
-    const { onSendSteps, isApplyingRemote, isPreviewing } = this.options
-    if (!onSendSteps) return
-    if (isApplyingRemote?.current) return
-    if (isPreviewing?.current) return
-    if (!transaction.docChanged) return
-
-    const sendable = sendableSteps(this.editor.state)
-    if (!sendable) return
-    onSendSteps()
-  },
 })
 
-// Swaps the collab plugin in place and replaces the doc without firing
-// onTransaction so hydrating or resetting a version never emits steps.
+// Swaps the collab plugin in place and replaces the doc via updateState
+// so hydrating or resetting a version never queues unconfirmed local steps.
 export function resetEditorCollabState(editor, html = '', version = 0, isApplyingRemoteRef = null) {
   if (!editor || editor.isDestroyed) return
 

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useRef } from 'react'
 import axios from 'axios'
 import toast from 'react-hot-toast'
 import socket from '../socket/socket.js'
@@ -17,7 +17,6 @@ export function useVersionHistory(
   isApplyingRemoteRef,
   isPreviewingRef
 ) {
-  const [showHistoryPanel, setShowHistoryPanel] = useState(false)
   const [versions, setVersions] = useState([])
   const [previewingVersion, setPreviewingVersion] = useState(null)
   const [liveHtmlSnapshot, setLiveHtmlSnapshot] = useState('')
@@ -36,10 +35,6 @@ export function useVersionHistory(
       setLoadingVersions(false)
     }
   }, [id, headers])
-
-  useEffect(() => {
-    if (showHistoryPanel) fetchVersions()
-  }, [showHistoryPanel, fetchVersions])
 
   const saveSnapshot = async (snapshotName = '') => {
     if (previewingVersion) return
@@ -146,8 +141,6 @@ export function useVersionHistory(
   }
 
   return {
-    showHistoryPanel,
-    setShowHistoryPanel,
     versions,
     previewingVersion,
     liveHtmlSnapshot,

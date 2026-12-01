@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import axios from 'axios'
 import toast from 'react-hot-toast'
@@ -101,21 +101,22 @@ export default function Dashboard() {
   const headers = useAuthHeaders()
   const user = getStoredUser()
 
-  const fetchDocuments = useCallback(async () => {
-    try {
-      const res = await axios.get(`${API}/documents?limit=500`, { headers })
-      const docs = Array.isArray(res.data) ? res.data : res.data?.documents
-      setDocuments(docs || [])
-    } catch {
-      toast.error('Failed to load documents')
-    } finally {
-      setLoading(false)
-    }
-  }, [headers])
-
   useEffect(() => {
-    fetchDocuments()
-  }, [fetchDocuments])
+    let cancelled = false
+    axios.get(`${API}/documents?limit=500`, { headers })
+      .then((res) => {
+        if (cancelled) return
+        const docs = Array.isArray(res.data) ? res.data : res.data?.documents
+        setDocuments(docs || [])
+      })
+      .catch(() => {
+        if (!cancelled) toast.error('Failed to load documents')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [headers])
 
   useEffect(() => {
     localStorage.setItem('collab_view_mode', viewMode)
