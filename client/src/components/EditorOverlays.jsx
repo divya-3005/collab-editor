@@ -122,8 +122,8 @@ export default function EditorOverlays({ editor, disabled = false }) {
         query: match[1] || '',
         range: { from, to },
         coords: {
-          top: Math.min(coords.bottom + 8, window.innerHeight - 260),
-          left: Math.min(coords.left, window.innerWidth - 220),
+          top: Math.max(8, Math.min(coords.bottom + 8, window.innerHeight - 260)),
+          left: Math.max(8, Math.min(coords.left, window.innerWidth - 220)),
         },
       })
       setSelectedIndex(0)
@@ -175,6 +175,7 @@ export default function EditorOverlays({ editor, disabled = false }) {
         <button
           type="button"
           onClick={() => editor.chain().focus().toggleBold().run()}
+          aria-label="Bold"
           className={`p-1.5 rounded transition-colors ${
             editor.isActive('bold')
               ? 'bg-stone-200 dark:bg-stone-800 text-stone-900 dark:text-stone-100'
@@ -186,6 +187,7 @@ export default function EditorOverlays({ editor, disabled = false }) {
         <button
           type="button"
           onClick={() => editor.chain().focus().toggleItalic().run()}
+          aria-label="Italic"
           className={`p-1.5 rounded transition-colors ${
             editor.isActive('italic')
               ? 'bg-stone-200 dark:bg-stone-800 text-stone-900 dark:text-stone-100'
@@ -197,6 +199,7 @@ export default function EditorOverlays({ editor, disabled = false }) {
         <button
           type="button"
           onClick={() => editor.chain().focus().toggleUnderline().run()}
+          aria-label="Underline"
           className={`p-1.5 rounded transition-colors ${
             editor.isActive('underline')
               ? 'bg-stone-200 dark:bg-stone-800 text-stone-900 dark:text-stone-100'
@@ -208,6 +211,7 @@ export default function EditorOverlays({ editor, disabled = false }) {
         <button
           type="button"
           onClick={() => editor.chain().focus().toggleStrike().run()}
+          aria-label="Strikethrough"
           className={`p-1.5 rounded transition-colors ${
             editor.isActive('strike')
               ? 'bg-stone-200 dark:bg-stone-800 text-stone-900 dark:text-stone-100'
@@ -219,6 +223,7 @@ export default function EditorOverlays({ editor, disabled = false }) {
         <button
           type="button"
           onClick={() => editor.chain().focus().toggleCode().run()}
+          aria-label="Inline code"
           className={`p-1.5 rounded transition-colors ${
             editor.isActive('code')
               ? 'bg-stone-200 dark:bg-stone-800 text-stone-900 dark:text-stone-100'

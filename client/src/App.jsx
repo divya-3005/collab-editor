@@ -1,8 +1,9 @@
 import { Suspense, lazy } from 'react'
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom'
 import { Toaster } from 'react-hot-toast'
 import { ThemeProvider } from './context/ThemeContext'
 import { useTheme } from './context/useTheme'
+import { getToken } from './utils/session'
 
 const Landing = lazy(() => import('./pages/Landing'))
 const Login = lazy(() => import('./pages/Login'))
@@ -47,8 +48,17 @@ function RouteFallback() {
 }
 
 function PrivateRoute({ children }) {
-  const token = localStorage.getItem('token')
-  return token ? children : <Navigate to="/login" />
+  return getToken() ? children : <Navigate to="/login" />
+}
+
+function DocumentRoute() {
+  const { id } = useParams()
+  return <Document key={id} />
+}
+
+function SharedDocumentRoute() {
+  const { shareToken } = useParams()
+  return <SharedDocument key={shareToken} />
 }
 
 export default function App() {
@@ -67,11 +77,11 @@ export default function App() {
             } />
             <Route path="/document/:id" element={
               <PrivateRoute>
-                <Document />
+                <DocumentRoute />
               </PrivateRoute>
             } />
             <Route path="/auth/callback" element={<AuthCallback />} />
-            <Route path="/share/:shareToken" element={<SharedDocument />} />
+            <Route path="/share/:shareToken" element={<SharedDocumentRoute />} />
             <Route path="*" element={<Navigate to="/" />} />
           </Routes>
         </Suspense>

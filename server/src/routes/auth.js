@@ -115,33 +115,30 @@ router.post('/login', async (req, res) => {
   }
 })
 
+// Provision an isolated demo workspace per launch so visitors do not overwrite each other.
 router.post('/demo', async (req, res) => {
   try {
-    const demoEmail = 'demo@collabdocs.app'
-    let user = await prisma.user.findUnique({ where: { email: demoEmail } })
+    const demoId = crypto.randomBytes(6).toString('hex')
+    const randomPassword = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 10)
 
-    if (!user) {
-      const randomPassword = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 10)
-      user = await prisma.user.create({
+    const user = await prisma.$transaction(async (tx) => {
+      const createdUser = await tx.user.create({
         data: {
-          email: demoEmail,
+          email: `demo-${demoId}@demo.collabdocs.local`,
           name: 'Demo User',
           password: randomPassword,
         },
       })
-    }
 
-    const docCount = await prisma.document.count({ where: { ownerId: user.id } })
-    if (docCount === 0) {
       for (const sample of DEMO_DOCUMENTS) {
-        const doc = await prisma.document.create({
+        const doc = await tx.document.create({
           data: {
             title: sample.title,
             content: sample.content,
-            ownerId: user.id,
+            ownerId: createdUser.id,
           },
         })
-        await prisma.documentVersion.create({
+        await tx.documentVersion.create({
           data: {
             documentId: doc.id,
             versionNumber: 1,
@@ -151,7 +148,9 @@ router.post('/demo', async (req, res) => {
           },
         })
       }
-    }
+
+      return createdUser
+    })
 
     res.json({
       token: signAuthToken(user),

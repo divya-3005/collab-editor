@@ -10,27 +10,30 @@ export function useAutoSave(
   id,
   title,
   headers,
-  { enabled = true, isPreviewingRef = null, shareToken = null } = {}
+  { enabled = true, isApplyingRemoteRef = null, isPreviewingRef = null, shareToken = null } = {}
 ) {
   const [saving, setSaving] = useState(false)
-  const [lastSaved, setLastSaved] = useState(null)
   const [saveError, setSaveError] = useState(null)
   const isDirty = useRef(false)
 
   useEffect(() => {
     if (!editor || !enabled) return
     const handler = ({ transaction }) => {
-      if (isPreviewingRef?.current) return
+      if (isApplyingRemoteRef?.current || isPreviewingRef?.current) return
       if (transaction?.docChanged) {
         isDirty.current = true
       }
     }
     editor.on('transaction', handler)
     return () => editor.off('transaction', handler)
-  }, [editor, enabled, isPreviewingRef])
+  }, [editor, enabled, isApplyingRemoteRef, isPreviewingRef])
 
   const markClean = useCallback(() => {
     isDirty.current = false
+  }, [])
+
+  const markDirty = useCallback(() => {
+    isDirty.current = true
   }, [])
 
   const saveDocument = useCallback(async ({ silent = false } = {}) => {
@@ -44,7 +47,7 @@ export function useAutoSave(
       const collabVersion = hasUnconfirmed ? undefined : getVersion(editor.state)
       const payload = {
         content: editor.getHTML(),
-        ...(shareToken ? {} : { title: title || 'Untitled Document' }),
+        ...(shareToken ? {} : { title: (title || '').trim() || 'Untitled Document' }),
         ...(collabVersion !== undefined && { collabVersion }),
       }
 
@@ -54,7 +57,6 @@ export function useAutoSave(
         await axios.patch(`${API}/documents/${id}`, payload, { headers })
       }
 
-      setLastSaved(new Date())
       isDirty.current = false
     } catch (err) {
       const msg = 'Auto-save failed. Your changes may not be saved.'
@@ -100,5 +102,5 @@ export function useAutoSave(
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
   }, [enabled])
 
-  return { saving, lastSaved, saveError, saveDocument, isDirty, markClean }
+  return { saving, saveError, saveDocument, markClean, markDirty }
 }

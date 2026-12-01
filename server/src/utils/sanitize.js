@@ -1,9 +1,3 @@
-/**
- * HTML allowlist sanitizer for rich-text document content.
- * Strips dangerous container blocks, unknown tags, event handlers,
- * entity-obfuscated URIs, and unsafe inline styles.
- */
-
 const ALLOWED_TAGS = new Set([
   'p', 'br', 'hr',
   'strong', 'b', 'em', 'i', 'u', 's', 'code', 'mark',
@@ -39,6 +33,7 @@ const DANGEROUS_CONTAINER_BLOCK =
   /<(script|style|iframe|object|embed|svg|math|noscript|textarea|title)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
 const UNCLOSED_DANGEROUS_TAG =
   /<(script|style|iframe|object|embed|svg|math|noscript|textarea|title)\b[^>]*>[\s\S]*$/gi;
+const TRAILING_UNCLOSED_TAG = /<\/?[a-zA-Z][^>]*$/;
 const HTML_COMMENT = /<!--[\s\S]*?-->/g;
 const EVENT_HANDLER_ATTR = /^on[a-z]/i;
 const SAFE_URL_SCHEME = /^(https?:|mailto:|\/|#)/i;
@@ -150,16 +145,19 @@ export function sanitizeHtml(html) {
     if (cleaned === prev) break;
   }
 
+  cleaned = cleaned.replace(TRAILING_UNCLOSED_TAG, '');
+
   return cleaned.replace(
-    /<\/?([a-zA-Z][a-zA-Z0-9]*)(\s[^>]*)?\s*\/?>/g,
-    (fullMatch, tagName, attrString) => {
+    /<\/?([a-zA-Z][a-zA-Z0-9]*)(?:([\s/][^>]*))?>/g,
+    (fullMatch, tagName, rawAttrString = '') => {
       const tag = tagName.toLowerCase();
       if (!ALLOWED_TAGS.has(tag)) return '';
 
-      const isSelfClose = fullMatch.trimEnd().endsWith('/>');
-      const isClose = fullMatch.startsWith('</');
-      if (isClose) return `</${tag}>`;
+      if (fullMatch.startsWith('</')) return `</${tag}>`;
 
+      const trimmedTail = rawAttrString.trimEnd();
+      const isSelfClose = trimmedTail.endsWith('/');
+      const attrString = isSelfClose ? trimmedTail.slice(0, -1) : rawAttrString;
       const attrs = attrString ? parseAttrs(attrString) : new Map();
       const safeAttrs = buildSafeAttrs(tag, attrs);
       if (safeAttrs === null) return '';

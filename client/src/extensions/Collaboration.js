@@ -2,6 +2,7 @@ import { Extension } from '@tiptap/core'
 import { EditorState } from '@tiptap/pm/state'
 import { DOMParser as PMDOMParser } from '@tiptap/pm/model'
 import { collab, sendableSteps, getVersion } from 'prosemirror-collab'
+import { parseHtmlBody } from '../utils/html.js'
 
 export const Collaboration = Extension.create({
   name: 'collaboration',
@@ -48,14 +49,12 @@ export const Collaboration = Extension.create({
 })
 
 // Swaps the collab plugin in place and replaces the doc without firing
-// onTransaction so hydrating from DB or resetting a version never emits steps.
+// onTransaction so hydrating or resetting a version never emits steps.
 export function resetEditorCollabState(editor, html = '', version = 0, isApplyingRemoteRef = null) {
   if (!editor || editor.isDestroyed) return
 
   const collabExt = editor.extensionManager.extensions.find(e => e.name === 'collaboration')
-  const wrapper = document.createElement('div')
-  wrapper.innerHTML = html || ''
-  const newDoc = PMDOMParser.fromSchema(editor.schema).parse(wrapper)
+  const newDoc = PMDOMParser.fromSchema(editor.schema).parse(parseHtmlBody(html))
 
   if (isApplyingRemoteRef) isApplyingRemoteRef.current = true
   try {

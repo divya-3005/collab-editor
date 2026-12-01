@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useMemo, useEffect } from 'react'
-import { useParams, Link } from 'react-router-dom'
+import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useEditor, EditorContent } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import { TaskList } from '@tiptap/extension-list/task-list'
@@ -14,29 +14,30 @@ import { useVersionHistory } from '../hooks/useVersionHistory.js'
 import { usePresence } from '../hooks/usePresence.js'
 import { useCollabSocket } from '../hooks/useCollabSocket.js'
 import { useTheme } from '../context/useTheme'
-import { exportDocument } from '../utils/exportDocument.js'
+import { decodeTokenPayload, getStoredUser, getToken } from '../utils/session.js'
 import { computeWordDiff } from '../utils/wordDiff.js'
 import EditorToolbar from '../components/EditorToolbar.jsx'
 import EditorOverlays from '../components/EditorOverlays.jsx'
+import ExportMenu from '../components/ExportMenu.jsx'
 import ShareModal from '../components/ShareModal.jsx'
 import ChatPanel from '../components/ChatPanel.jsx'
 import HistoryPanel from '../components/HistoryPanel.jsx'
 import toast from 'react-hot-toast'
 import {
   Moon, Sun, ArrowLeft, History, Clock, RotateCcw,
-  MessageSquare, Download, GitCompare, Eye, Lock
+  MessageSquare, GitCompare, Eye, Lock
 } from 'lucide-react'
 
 const USER_COLORS = ['#0f766e', '#1d4ed8', '#b45309', '#be123c', '#4338ca', '#0369a1']
 
 export default function Document() {
   const { id } = useParams()
+  const navigate = useNavigate()
   const { theme, toggleTheme } = useTheme()
   const headers = useAuthHeaders()
-  const token = localStorage.getItem('token') || ''
+  const token = getToken()
 
   const [showShareModal, setShowShareModal] = useState(false)
-  const [showExportMenu, setShowExportMenu] = useState(false)
   const [activeSidePanel, setActiveSidePanel] = useState(null) // null | 'history' | 'chat'
   const [showDiffView, setShowDiffView] = useState(false)
   const [isConnected, setIsConnected] = useState(false)
@@ -46,28 +47,29 @@ export default function Document() {
 
   const localUser = useMemo(() => {
     if (!token) return null
-    try {
-      const decoded = JSON.parse(atob(token.split('.')[1]))
-      const storedUser = JSON.parse(localStorage.getItem('user') || '{}')
-      const name = storedUser?.name || decoded.name || 'Collaborator'
-      const idx = Math.abs(decoded.userId?.charCodeAt(0) || 0) % USER_COLORS.length
-      return { name, color: USER_COLORS[idx] }
-    } catch {
-      return { name: 'Collaborator', color: USER_COLORS[0] }
-    }
+    const decoded = decodeTokenPayload(token)
+    const storedUser = getStoredUser()
+    const name = storedUser?.name || decoded?.name || 'Collaborator'
+    const idx = Math.abs(decoded?.userId?.charCodeAt(0) || 0) % USER_COLORS.length
+    return { name, color: USER_COLORS[idx] }
   }, [token])
 
   const clientID = useMemo(() => `client-${Math.random().toString(36).slice(2)}`, [])
+  const collabSyncedRef = useRef(false)
   const isApplyingRemote = useRef(false)
   const isPreviewing = useRef(false)
   const sendStepsRef = useRef(null)
   const localUserRef = useRef(localUser)
   const cursorThrottleRef = useRef(null)
-  const canEditRef = useRef(true)
+  const canEditRef = useRef(false)
 
   useEffect(() => {
     localUserRef.current = localUser
   }, [localUser])
+
+  useEffect(() => () => {
+    if (cursorThrottleRef.current) clearTimeout(cursorThrottleRef.current)
+  }, [])
 
   const editor = useEditor({
     extensions: [
@@ -86,6 +88,7 @@ export default function Document() {
       }),
     ],
     content: '',
+    editable: false,
     editorProps: {
       attributes: {
         class: 'focus:outline-none min-h-[480px]',
@@ -98,16 +101,14 @@ export default function Document() {
       }
     },
     onSelectionUpdate: ({ editor: ed }) => {
-      const user = localUserRef.current
-      if (!user || !id || !socket.connected || !canEditRef.current) return
-      if (cursorThrottleRef.current) return
-      cursorThrottleRef.current = setTimeout(() => { cursorThrottleRef.current = null }, 50)
-      socket.emit('cursor-move', {
-        documentId: id,
-        position: ed.state.selection.anchor,
-        name: user.name,
-        color: user.color,
-      })
+      if (isPreviewing.current) return
+      const position = ed.state.selection.anchor
+      if (cursorThrottleRef.current) clearTimeout(cursorThrottleRef.current)
+      cursorThrottleRef.current = setTimeout(() => {
+        cursorThrottleRef.current = null
+        if (!localUserRef.current || !id || !socket.connected || !canEditRef.current) return
+        socket.emit('cursor-move', { documentId: id, position })
+      }, 50)
     },
   })
 
@@ -118,18 +119,24 @@ export default function Document() {
     editor.view.dispatch(editor.state.tr.setMeta(cursorPluginKey, { cursors: remoteUsers }))
   }, [editor, remoteUsers])
 
-  const { title, setTitle, role } = useDocumentData(id, headers, editor, isApplyingRemote)
-  const canEdit = role === 'owner' || role === 'edit'
+  const { title, setTitle, role, loading } = useDocumentData(
+    id,
+    headers,
+    editor,
+    isApplyingRemote,
+    collabSyncedRef
+  )
+  const canEdit = !loading && (role === 'owner' || role === 'edit')
   useEffect(() => {
     canEditRef.current = canEdit
   }, [canEdit])
 
-  const { saving, saveError, saveDocument, markClean } = useAutoSave(
+  const { saving, saveError, saveDocument, markClean, markDirty } = useAutoSave(
     editor,
     id,
     title,
     headers,
-    { enabled: canEdit, isPreviewingRef: isPreviewing }
+    { enabled: canEdit, isApplyingRemoteRef: isApplyingRemote, isPreviewingRef: isPreviewing }
   )
 
   const {
@@ -138,11 +145,22 @@ export default function Document() {
     previewingVersion,
     liveHtmlSnapshot,
     loadingVersions,
+    restoringLocalRef,
     saveSnapshot,
     previewVersion,
     exitPreview,
     restoreVersion,
-  } = useVersionHistory(id, headers, editor, saveDocument, setTitle, isApplyingRemote, isPreviewing)
+  } = useVersionHistory(
+    id,
+    headers,
+    editor,
+    canEdit,
+    saveDocument,
+    title,
+    setTitle,
+    isApplyingRemote,
+    isPreviewing
+  )
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
@@ -156,8 +174,16 @@ export default function Document() {
   const handleRemoteReset = useCallback(({ title: nextTitle }) => {
     if (nextTitle !== undefined) setTitle(nextTitle)
     markClean()
+    if (restoringLocalRef.current) {
+      restoringLocalRef.current = false
+      return
+    }
     toast('Document restored to snapshot')
-  }, [setTitle, markClean])
+  }, [setTitle, markClean, restoringLocalRef])
+
+  const handleTitleSync = useCallback((nextTitle) => {
+    if (typeof nextTitle === 'string') setTitle(nextTitle)
+  }, [setTitle])
 
   const handleChatMessage = useCallback((msg) => {
     setChatMessages(prev => [...prev, msg])
@@ -172,7 +198,10 @@ export default function Document() {
 
   const handleCollabError = useCallback((err) => {
     toast.error(err?.error || 'Collaboration permission error')
-  }, [])
+    if (err?.fatal) {
+      navigate('/dashboard')
+    }
+  }, [navigate])
 
   const { sendPendingSteps } = useCollabSocket({
     documentId: id,
@@ -180,10 +209,12 @@ export default function Document() {
     localUser,
     token,
     canEdit,
+    collabSyncedRef,
     isApplyingRemoteRef: isApplyingRemote,
     isPreviewingRef: isPreviewing,
     setIsConnected,
     onRemoteReset: handleRemoteReset,
+    onTitleChange: handleTitleSync,
     onChatMessage: handleChatMessage,
     onChatHistory: handleChatHistory,
     onCollabError: handleCollabError,
@@ -202,8 +233,10 @@ export default function Document() {
   }, [activeSidePanel, setShowHistoryPanel])
 
   useEffect(() => {
-    document.title = `${title || 'Untitled Document'} - CollabDocs`
-  }, [title])
+    if (!loading) {
+      document.title = `${title || 'Untitled Document'} - CollabDocs`
+    }
+  }, [loading, title])
 
   const stats = useMemo(() => {
     void docRev
@@ -218,37 +251,26 @@ export default function Document() {
     return computeWordDiff(previewingVersion.content, liveHtmlSnapshot)
   }, [showDiffView, previewingVersion, liveHtmlSnapshot])
 
+  const handleTitleChange = (e) => {
+    setTitle(e.target.value)
+    markDirty()
+  }
+
   const handleSendChat = (text) => {
     if (!localUser) return
-    socket.emit('doc-chat', {
-      documentId: id,
-      text,
-      sender: localUser.name,
-      color: localUser.color,
-    })
+    socket.emit('doc-chat', { documentId: id, text })
   }
-
-  const handleExport = (format) => {
-    setShowExportMenu(false)
-    const result = exportDocument(editor, title, format)
-    if (result && result !== 'print') {
-      toast.success(`Exported .${result}`)
-    }
-  }
-
-  useEffect(() => {
-    const handleEscape = (e) => {
-      if (e.key === 'Escape') {
-        setShowExportMenu(false)
-        setShowShareModal(false)
-      }
-    }
-    window.addEventListener('keydown', handleEscape)
-    return () => window.removeEventListener('keydown', handleEscape)
-  }, [])
 
   const togglePanel = (panel) => {
     setActiveSidePanel(prev => (prev === panel ? null : panel))
+  }
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#faf9f5] dark:bg-[#111110]">
+        <div className="w-6 h-6 border-2 border-brand border-t-transparent rounded-full animate-spin" />
+      </div>
+    )
   }
 
   const syncLabel = !isConnected
@@ -268,6 +290,7 @@ export default function Document() {
               to="/dashboard"
               className="p-1.5 rounded text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-200/60 dark:hover:bg-stone-800 transition-colors flex-shrink-0"
               title="Back to documents"
+              aria-label="Back to documents"
             >
               <ArrowLeft size={16} />
             </Link>
@@ -305,51 +328,10 @@ export default function Document() {
               </div>
             )}
 
-            <div className="relative">
-              <button
-                onClick={() => setShowExportMenu(v => !v)}
-                className="p-1.5 rounded text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-200/60 dark:hover:bg-stone-800 transition-colors"
-                title="Export"
-              >
-                <Download size={15} />
-              </button>
-
-              {showExportMenu && (
-                <div className="absolute right-0 mt-2 w-44 bg-white dark:bg-[#1c1b19] rounded-lg border border-stone-200 dark:border-stone-800 shadow-lg py-1 z-50 text-xs">
-                  <button
-                    onClick={() => handleExport('md')}
-                    className="w-full text-left px-3 py-2 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center justify-between"
-                  >
-                    <span>Markdown</span>
-                    <span className="text-[10px] text-stone-400 font-mono">.md</span>
-                  </button>
-                  <button
-                    onClick={() => handleExport('txt')}
-                    className="w-full text-left px-3 py-2 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center justify-between"
-                  >
-                    <span>Plain text</span>
-                    <span className="text-[10px] text-stone-400 font-mono">.txt</span>
-                  </button>
-                  <button
-                    onClick={() => handleExport('html')}
-                    className="w-full text-left px-3 py-2 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center justify-between"
-                  >
-                    <span>HTML</span>
-                    <span className="text-[10px] text-stone-400 font-mono">.html</span>
-                  </button>
-                  <div className="border-t border-stone-100 dark:border-stone-800 my-1" />
-                  <button
-                    onClick={() => handleExport('print')}
-                    className="w-full text-left px-3 py-2 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center justify-between"
-                  >
-                    <span>Print / PDF</span>
-                    <span className="text-[10px] text-stone-400">⌘P</span>
-                  </button>
-                </div>
-              )}
-            </div>
+            <ExportMenu editor={editor} title={title} />
 
             <button
+              type="button"
               onClick={() => togglePanel('chat')}
               className={`p-1.5 rounded relative transition-colors ${
                 activeSidePanel === 'chat'
@@ -357,6 +339,8 @@ export default function Document() {
                   : 'text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-200/60 dark:hover:bg-stone-800'
               }`}
               title="Discussion"
+              aria-label="Toggle discussion panel"
+              aria-pressed={activeSidePanel === 'chat'}
             >
               <MessageSquare size={15} />
               {unreadChat > 0 && (
@@ -367,6 +351,7 @@ export default function Document() {
             </button>
 
             <button
+              type="button"
               onClick={() => togglePanel('history')}
               className={`p-1.5 rounded transition-colors ${
                 activeSidePanel === 'history'
@@ -374,20 +359,25 @@ export default function Document() {
                   : 'text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-200/60 dark:hover:bg-stone-800'
               }`}
               title="Version history"
+              aria-label="Toggle version history"
+              aria-pressed={activeSidePanel === 'history'}
             >
               <History size={15} />
             </button>
 
             <button
+              type="button"
               onClick={toggleTheme}
               className="p-1.5 rounded text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-200/60 dark:hover:bg-stone-800 transition-colors"
               title="Toggle theme"
+              aria-label="Toggle theme"
             >
               {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
             </button>
 
             {role === 'owner' && (
               <button
+                type="button"
                 onClick={() => setShowShareModal(true)}
                 className="px-3 py-1.5 text-xs font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 rounded-md hover:opacity-90 transition-opacity ml-1"
               >
@@ -399,7 +389,7 @@ export default function Document() {
 
         {canEdit && (
           <div
-            className={`border-t border-stone-200 dark:border-stone-800 px-4 h-10 flex items-center overflow-x-auto bg-white/80 dark:bg-[#161615]/80 transition-[padding] duration-200 ${
+            className={`border-t border-stone-200 dark:border-stone-800 px-4 bg-white/80 dark:bg-[#161615]/80 transition-[padding] duration-200 ${
               activeSidePanel ? 'lg:pr-[320px]' : ''
             }`}
           >
@@ -424,6 +414,7 @@ export default function Document() {
             </div>
             <div className="flex items-center gap-2">
               <button
+                type="button"
                 onClick={() => setShowDiffView(v => !v)}
                 className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors ${
                   showDiffView
@@ -435,6 +426,7 @@ export default function Document() {
                 <span>{showDiffView ? 'Snapshot' : 'Compare diff'}</span>
               </button>
               <button
+                type="button"
                 onClick={exitPreview}
                 className="px-2.5 py-1 text-xs font-medium text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
               >
@@ -442,6 +434,7 @@ export default function Document() {
               </button>
               {canEdit && (
                 <button
+                  type="button"
                   onClick={restoreVersion}
                   className="flex items-center gap-1.5 px-3 py-1 text-xs font-medium bg-amber-600 hover:bg-amber-700 text-white rounded-md transition-colors"
                 >
@@ -457,12 +450,12 @@ export default function Document() {
       <div className="flex flex-1 overflow-hidden relative">
         <main className={`flex-1 overflow-y-auto transition-[margin] duration-200 ${activeSidePanel ? 'lg:mr-80' : ''}`}>
           <div className="max-w-[740px] mx-auto px-6 sm:px-10 py-10">
-            <div className="bg-white dark:bg-[#181817] border border-stone-200/80 dark:border-stone-800 rounded-xl px-6 sm:px-12 py-10 shadow-xs">
+            <div className="bg-white dark:bg-[#181817] border border-stone-200/80 dark:border-stone-800 rounded-xl px-6 sm:px-12 py-10 shadow-sm">
               <input
                 type="text"
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                onBlur={() => canEdit && saveDocument().catch(() => {})}
+                onChange={handleTitleChange}
+                onBlur={() => canEdit && !previewingVersion && saveDocument().catch(() => {})}
                 disabled={!canEdit || !!previewingVersion}
                 className="doc-title-input mb-6"
                 placeholder="Untitled Document"

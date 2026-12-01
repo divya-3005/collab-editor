@@ -4,6 +4,7 @@ import {
   MAX_STEPS_PER_DOC,
   initCollabState,
   getCollabState,
+  peekCollabState,
   addSteps,
   updateCheckpoint,
   getStepsSince,
@@ -11,7 +12,7 @@ import {
   resetDocument,
   evictDocument,
   scheduleEviction,
-  cancelEviction
+  cancelEviction,
 } from './collab.js';
 
 describe('collab step sequencer', () => {
@@ -56,31 +57,38 @@ describe('collab step sequencer', () => {
     assert.equal(fullSync.steps.length, 3);
   });
 
-  it('prunes buffer beyond MAX_STEPS_PER_DOC and flags needsFullSync for stale clients', () => {
-    initCollabState(docId, '<p></p>');
+  it('rejects uncheckpointed steps past MAX_STEPS_PER_DOC without corrupting baseHtml alignment', () => {
+    initCollabState(docId, '<p>Start</p>');
 
-    const total = MAX_STEPS_PER_DOC + 25;
-    for (let i = 0; i < total; i++) {
-      addSteps(docId, [{ stepType: 'replace', i }], 'client-a');
+    for (let i = 0; i < MAX_STEPS_PER_DOC; i++) {
+      const nextVer = addSteps(docId, [{ stepType: 'replace', i }], 'client-a');
+      assert.equal(nextVer, i + 1);
     }
 
+    assert.equal(addSteps(docId, [{ stepType: 'replace', i: MAX_STEPS_PER_DOC }], 'client-a'), null);
+
     const state = getCollabState(docId);
-    assert.equal(state.version, total);
-    assert.equal(state.baseVersion, 25);
-    assert.equal(state.steps.length, MAX_STEPS_PER_DOC);
-
-    // Client stuck at version 10 is behind baseVersion (25)
-    const staleSync = getStepsSince(docId, 10);
-    assert.equal(staleSync.needsFullSync, true);
-    assert.equal(staleSync.steps.length, 0);
-
-    // Client at version 25 can still catch up incrementally
-    const validSync = getStepsSince(docId, 25);
-    assert.equal(validSync.needsFullSync, false);
-    assert.equal(validSync.steps.length, MAX_STEPS_PER_DOC);
+    assert.equal(state.version, MAX_STEPS_PER_DOC);
+    assert.equal(state.baseVersion, 0);
+    assert.equal(state.baseHtml, '<p>Start</p>');
   });
 
-  it('advances baseHtml and trims old steps on checkpoint', () => {
+  it('requests full sync on behind or ahead client versions', () => {
+    initCollabState(docId, '<p>Hello</p>');
+    addSteps(docId, [{ stepType: 'replace', a: 1 }, { stepType: 'replace', a: 2 }], 'client-a');
+    updateCheckpoint(docId, '<p>Hello World</p>', 2);
+    addSteps(docId, [{ stepType: 'replace', a: 3 }], 'client-b');
+
+    assert.equal(getStepsSince(docId, 1).needsFullSync, true);
+    assert.equal(getStepsSince(docId, 99).needsFullSync, true);
+
+    const validSync = getStepsSince(docId, 2);
+    assert.equal(validSync.needsFullSync, false);
+    assert.equal(validSync.steps.length, 1);
+    assert.equal(validSync.currentVersion, 3);
+  });
+
+  it('advances baseHtml, lastSavedVersion, and trims old steps on checkpoint', () => {
     initCollabState(docId, '<p>Hello</p>');
     addSteps(docId, [{ stepType: 'replace', a: 1 }, { stepType: 'replace', a: 2 }], 'client-a');
     addSteps(docId, [{ stepType: 'replace', a: 3 }], 'client-b');
@@ -94,8 +102,8 @@ describe('collab step sequencer', () => {
     assert.equal(full.version, 3);
     assert.equal(full.steps.length, 1);
     assert.deepEqual(full.clientIDs, ['client-b']);
+    assert.equal(peekCollabState(docId).lastSavedVersion, 2);
 
-    // Out-of-bounds checkpoints should be rejected safely
     assert.equal(updateCheckpoint(docId, '<p>Bad</p>', 1), false);
     assert.equal(updateCheckpoint(docId, '<p>Bad</p>', 99), false);
   });
@@ -107,6 +115,7 @@ describe('collab step sequencer', () => {
     const reset = resetDocument(docId, '<p>Restored</p>');
     assert.equal(reset.baseHtml, '<p>Restored</p>');
     assert.equal(reset.baseVersion, 0);
+    assert.equal(reset.lastSavedVersion, 0);
     assert.equal(reset.version, 0);
     assert.equal(reset.steps.length, 0);
   });

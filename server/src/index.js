@@ -18,7 +18,6 @@ import {
   addSteps,
   getStepsSince,
   getFullSyncState,
-  resetDocument,
   scheduleEviction,
 } from './ot/collab.js'
 
@@ -31,6 +30,10 @@ const io = new Server(httpServer, {
     methods: ['GET', 'POST'],
   },
 })
+
+const roomChatHistory = new Map()
+app.set('io', io)
+app.set('roomChatHistory', roomChatHistory)
 
 app.use(helmet())
 app.use(cors({ origin: process.env.CLIENT_URL }))
@@ -104,7 +107,51 @@ io.use((socket, next) => {
 
 const SOCKET_RATE_LIMIT = 60
 const MAX_STEPS_PER_BATCH = 200
-const roomChatHistory = new Map()
+const MAX_STEP_BATCH_BYTES = 256 * 1024
+const VALID_STEP_TYPES = new Set([
+  'replace',
+  'replaceAround',
+  'addMark',
+  'removeMark',
+  'addNodeMark',
+  'removeNodeMark',
+  'attr',
+  'docAttr',
+])
+
+function isValidStep(step) {
+  if (!step || typeof step !== 'object' || !VALID_STEP_TYPES.has(step.stepType)) {
+    return false
+  }
+  switch (step.stepType) {
+    case 'replace':
+      return Number.isInteger(step.from) && step.from >= 0 && Number.isInteger(step.to) && step.to >= step.from
+    case 'replaceAround':
+      return (
+        Number.isInteger(step.from) && step.from >= 0 &&
+        Number.isInteger(step.to) && step.to >= step.from &&
+        Number.isInteger(step.gapFrom) && step.gapFrom >= step.from &&
+        Number.isInteger(step.gapTo) && step.gapTo >= step.gapFrom && step.gapTo <= step.to &&
+        Number.isInteger(step.insert) && step.insert >= 0
+      )
+    case 'addMark':
+    case 'removeMark':
+      return (
+        Number.isInteger(step.from) && step.from >= 0 &&
+        Number.isInteger(step.to) && step.to >= step.from &&
+        Boolean(step.mark && typeof step.mark === 'object')
+      )
+    case 'addNodeMark':
+    case 'removeNodeMark':
+      return Number.isInteger(step.pos) && step.pos >= 0 && Boolean(step.mark && typeof step.mark === 'object')
+    case 'attr':
+      return Number.isInteger(step.pos) && step.pos >= 0 && typeof step.attr === 'string'
+    case 'docAttr':
+      return typeof step.attr === 'string'
+    default:
+      return false
+  }
+}
 
 function makeRateLimiter() {
   let count = 0
@@ -129,7 +176,8 @@ io.on('connection', (socket) => {
       if (!rateLimiter()) return
 
       const documentId = typeof payload === 'string' ? payload : payload?.documentId
-      const user = typeof payload === 'object' ? payload?.user : null
+      const user = payload && typeof payload === 'object' ? payload.user : null
+      const sinceVersion = payload && typeof payload === 'object' ? payload.sinceVersion : null
 
       if (!documentId || typeof documentId !== 'string') return
 
@@ -138,45 +186,67 @@ io.on('connection', (socket) => {
 
       if (socket.data.tokenType === 'share') {
         if (socket.data.documentId !== documentId) {
-          return socket.emit('collab-error', { error: 'Unauthorized document access' })
+          return socket.emit('collab-error', { error: 'Unauthorized document access', fatal: true })
         }
         if (socket.data.shareId) {
-          try {
-            const link = await prisma.shareLink.findUnique({ where: { id: socket.data.shareId } })
-            if (!link || link.revoked || link.expiresAt < new Date()) {
-              return socket.emit('collab-error', { error: 'Share link expired or revoked' })
-            }
-          } catch (err) {
-            if (err?.code !== 'P2021' && err?.code !== 'P2022') throw err
+          const link = await prisma.shareLink.findUnique({ where: { id: socket.data.shareId } })
+          if (!link || link.revoked || link.expiresAt < new Date()) {
+            return socket.emit('collab-error', { error: 'Share link expired or revoked', fatal: true })
           }
         }
         document = await prisma.document.findUnique({ where: { id: documentId } })
-        if (!document) return socket.emit('collab-error', { error: 'Document not found' })
+        if (!document) {
+          return socket.emit('collab-error', { error: 'Document not found', fatal: true })
+        }
         canEdit = socket.data.permission === 'edit'
       } else {
         const access = await getDocumentAccess(documentId, socket.data.userId)
-        if (!access.document || !access.role) {
-          return socket.emit('collab-error', { error: 'Access denied' })
+        if (!access.document) {
+          return socket.emit('collab-error', { error: 'Document not found', fatal: true })
+        }
+        if (!access.role) {
+          return socket.emit('collab-error', { error: 'Access denied', fatal: true })
         }
         document = access.document
         canEdit = access.role === 'owner' || access.role === 'edit'
       }
 
-      socket.join(documentId)
+      const alreadyInRoom = socket.rooms.has(documentId)
+      if (!alreadyInRoom) {
+        socket.join(documentId)
+      }
       socket.data.currentDocumentId = documentId
       socket.data.canEdit = canEdit
 
       if (user) {
         socket.data.user = {
           name: String(user.name || 'Collaborator').slice(0, 50),
-          color: String(user.color || '#0f766e'),
+          color: String(user.color || '#0f766e').slice(0, 20),
           userId: socket.data.userId,
         }
-        socket.to(documentId).emit('user-joined', { socketId: socket.id, ...socket.data.user })
+        if (!alreadyInRoom) {
+          socket.to(documentId).emit('user-joined', { socketId: socket.id, ...socket.data.user })
+        }
       }
 
       initCollabState(documentId, document.content)
-      socket.emit('collab-init', getFullSyncState(documentId))
+
+      if (Number.isInteger(sinceVersion) && sinceVersion >= 0) {
+        const missing = getStepsSince(documentId, sinceVersion)
+        if (!missing.needsFullSync) {
+          socket.emit('collab-sync', {
+            version: missing.currentVersion,
+            baseVersion: missing.baseVersion,
+            steps: missing.steps,
+            clientIDs: missing.clientIDs,
+            needsFullSync: false,
+          })
+        } else {
+          socket.emit('collab-init', getFullSyncState(documentId))
+        }
+      } else {
+        socket.emit('collab-init', getFullSyncState(documentId))
+      }
 
       const history = roomChatHistory.get(documentId) || []
       if (history.length > 0) {
@@ -187,6 +257,7 @@ io.on('connection', (socket) => {
       io.to(documentId).emit('user-count', count)
     } catch (err) {
       console.error('join-document error:', err.message)
+      socket.emit('collab-error', { error: 'Failed to join document session' })
     }
   })
 
@@ -212,13 +283,18 @@ io.on('connection', (socket) => {
     }
   })
 
-  socket.on('collab-steps', ({ documentId, version, steps, clientID }) => {
+  socket.on('collab-steps', (payload) => {
     try {
       if (!rateLimiter()) return
+      const { documentId, version, steps, clientID } = payload || {}
+
       if (!documentId || socket.data.currentDocumentId !== documentId) return
       if (!socket.data.canEdit) return
+      if (!Number.isInteger(version) || version < 0) return
+      if ((typeof clientID !== 'string' && typeof clientID !== 'number') || clientID === '') return
       if (!Array.isArray(steps) || steps.length === 0 || steps.length > MAX_STEPS_PER_BATCH) return
-      if (!steps.every(s => s && typeof s === 'object' && typeof s.stepType === 'string')) return
+      if (!steps.every(isValidStep)) return
+      if (JSON.stringify(steps).length > MAX_STEP_BATCH_BYTES) return
 
       const state = getCollabState(documentId)
 
@@ -242,9 +318,12 @@ io.on('connection', (socket) => {
       }
 
       const newVersion = addSteps(documentId, steps, clientID)
-      const clientIDs = steps.map(() => clientID)
+      if (newVersion === null) {
+        socket.emit('collab-error', { error: 'Document sync buffer full; please save or reload.' })
+        return
+      }
 
-      // Emit to everyone including sender so prosemirror-collab confirms unconfirmed steps.
+      const clientIDs = steps.map(() => clientID)
       io.to(documentId).emit('collab-steps', {
         version: newVersion,
         steps,
@@ -255,70 +334,51 @@ io.on('connection', (socket) => {
     }
   })
 
-  socket.on('collab-catch-up', ({ documentId, version }) => {
+  socket.on('collab-resync', (payload, ack) => {
     try {
       if (!rateLimiter()) return
+      const { documentId } = payload || {}
       if (!documentId || socket.data.currentDocumentId !== documentId) return
-
-      const missing = getStepsSince(documentId, version)
-      if (missing.needsFullSync) {
-        socket.emit('collab-sync', {
-          ...getFullSyncState(documentId),
-          needsFullSync: true,
-        })
-        return
-      }
-
-      socket.emit('collab-sync', {
-        version: missing.currentVersion,
-        baseVersion: missing.baseVersion,
-        steps: missing.steps,
-        clientIDs: missing.clientIDs,
-        needsFullSync: false,
-      })
-    } catch (err) {
-      console.error('collab-catch-up error:', err.message)
-    }
-  })
-
-  socket.on('collab-resync', ({ documentId }) => {
-    try {
-      if (!rateLimiter()) return
-      if (!documentId || socket.data.currentDocumentId !== documentId) return
-      socket.emit('collab-init', getFullSyncState(documentId))
+      const full = getFullSyncState(documentId)
+      socket.emit('collab-init', full)
+      if (typeof ack === 'function') ack({ ok: true })
     } catch (err) {
       console.error('collab-resync error:', err.message)
+      if (typeof ack === 'function') ack({ ok: false })
     }
   })
 
-  socket.on('cursor-move', ({ documentId, position, name, color }) => {
+  socket.on('cursor-move', (payload) => {
     try {
       if (!rateLimiter()) return
+      const { documentId, position } = payload || {}
       if (!documentId || socket.data.currentDocumentId !== documentId) return
-      if (typeof position !== 'number') return
+      if (!socket.data.canEdit) return
+      if (typeof position !== 'number' || !Number.isFinite(position) || position < 0) return
 
       socket.to(documentId).emit('cursor-move', {
         socketId: socket.id,
-        position,
-        name: socket.data.user?.name || name || 'Collaborator',
-        color: socket.data.user?.color || color || '#0f766e',
+        position: Math.floor(position),
+        name: socket.data.user?.name || 'Collaborator',
+        color: socket.data.user?.color || '#0f766e',
       })
     } catch (err) {
       console.error('cursor-move error:', err.message)
     }
   })
 
-  socket.on('doc-chat', ({ documentId, text, sender, color }) => {
+  socket.on('doc-chat', (payload) => {
     try {
       if (!rateLimiter()) return
+      const { documentId, text } = payload || {}
       if (!documentId || socket.data.currentDocumentId !== documentId) return
       if (typeof text !== 'string' || !text.trim()) return
 
       const msg = {
         id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         text: text.trim().slice(0, 500),
-        sender: socket.data.user?.name || sender || 'Collaborator',
-        color: socket.data.user?.color || color || '#0f766e',
+        sender: socket.data.user?.name || 'Collaborator',
+        color: socket.data.user?.color || '#0f766e',
         timestamp: Date.now(),
       }
 
@@ -330,26 +390,6 @@ io.on('connection', (socket) => {
       io.to(documentId).emit('doc-chat', msg)
     } catch (err) {
       console.error('doc-chat error:', err.message)
-    }
-  })
-
-  socket.on('collab-restore', async ({ documentId }) => {
-    try {
-      if (!rateLimiter()) return
-      if (!documentId || socket.data.currentDocumentId !== documentId) return
-      if (!socket.data.canEdit) return
-
-      const doc = await prisma.document.findUnique({ where: { id: documentId } })
-      if (!doc) return
-
-      resetDocument(documentId, doc.content)
-      io.to(documentId).emit('collab-reset', {
-        content: doc.content,
-        title: doc.title,
-        version: 0,
-      })
-    } catch (err) {
-      console.error('collab-restore error:', err.message)
     }
   })
 

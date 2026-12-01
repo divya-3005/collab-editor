@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import axios from 'axios'
+import { hasValidAuthToken } from '../utils/session'
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:3001/api'
 
@@ -14,10 +15,9 @@ export default function AuthCallback() {
 
     const params = new URLSearchParams(window.location.search)
     const code = params.get('code')
-    const user = params.get('user')
 
     if (!code) {
-      navigate(localStorage.getItem('token') ? '/dashboard' : '/login', { replace: true })
+      navigate(hasValidAuthToken() ? '/dashboard' : '/login', { replace: true })
       return
     }
 
@@ -25,12 +25,8 @@ export default function AuthCallback() {
       .post(`${API}/auth/google/exchange`, { code })
       .then(res => {
         localStorage.setItem('token', res.data.token)
-        if (user) {
-          try {
-            localStorage.setItem('user', user)
-          } catch {
-            // non-critical
-          }
+        if (res.data.user) {
+          localStorage.setItem('user', JSON.stringify(res.data.user))
         }
         navigate('/dashboard', { replace: true })
       })

@@ -6,10 +6,10 @@ import { resetEditorCollabState } from '../extensions/Collaboration.js'
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:3001/api'
 
-export function useDocumentData(id, headers, editor, isApplyingRemoteRef) {
+export function useDocumentData(id, headers, editor, isApplyingRemoteRef, collabSyncedRef) {
   const navigate = useNavigate()
   const [title, setTitle] = useState('')
-  const [role, setRole] = useState('owner')
+  const [role, setRole] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
 
@@ -23,7 +23,7 @@ export function useDocumentData(id, headers, editor, isApplyingRemoteRef) {
         if (cancelled) return
         setTitle(res.data.title)
         setRole(res.data.role || 'owner')
-        if (res.data.content && editor.isEmpty) {
+        if (!collabSyncedRef?.current && res.data.content && editor.isEmpty) {
           resetEditorCollabState(editor, res.data.content, 0, isApplyingRemoteRef)
         }
       } catch (err) {
@@ -38,7 +38,7 @@ export function useDocumentData(id, headers, editor, isApplyingRemoteRef) {
 
     fetchDoc()
     return () => { cancelled = true }
-  }, [editor, id]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [editor, id, headers, navigate, isApplyingRemoteRef, collabSyncedRef])
 
   return { title, setTitle, role, loading, error }
 }

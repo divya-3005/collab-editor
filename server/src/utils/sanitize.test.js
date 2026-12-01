@@ -70,4 +70,11 @@ describe('sanitizeHtml', () => {
     const input = '<p class="my-class">Line 1<br />Line 2</p>';
     assert.equal(sanitizeHtml(input), input);
   });
+
+  it('strips slash-delimited attributes, event handlers, and unclosed trailing tags', () => {
+    assert.equal(sanitizeHtml('<img/onerror=alert(1)>'), '<img>');
+    assert.equal(sanitizeHtml('<img/src="https://example.com/a.png"/onerror=alert(1)>'), '<img src="https://example.com/a.png">');
+    assert.equal(sanitizeHtml('<a/href="javascript:alert(1)">Link</a>'), '<a>Link</a>');
+    assert.equal(sanitizeHtml('<p>Safe</p><img src=x onerror=alert(1)'), '<p>Safe</p>');
+  });
 });

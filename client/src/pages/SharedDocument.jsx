@@ -12,12 +12,12 @@ import { usePresence } from '../hooks/usePresence.js'
 import { useCollabSocket } from '../hooks/useCollabSocket.js'
 import { useAutoSave } from '../hooks/useAutoSave.js'
 import { useTheme } from '../context/useTheme'
-import { exportDocument } from '../utils/exportDocument.js'
 import EditorToolbar from '../components/EditorToolbar.jsx'
 import EditorOverlays from '../components/EditorOverlays.jsx'
+import ExportMenu from '../components/ExportMenu.jsx'
 import ChatPanel from '../components/ChatPanel.jsx'
 import toast from 'react-hot-toast'
-import { Moon, Sun, Download, Lock, Edit3, MessageSquare } from 'lucide-react'
+import { Moon, Sun, Lock, Edit3, MessageSquare } from 'lucide-react'
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:3001/api'
 const GUEST_COLORS = ['#0f766e', '#1d4ed8', '#b45309', '#be123c', '#4338ca', '#0369a1']
@@ -33,7 +33,6 @@ export default function SharedDocument() {
   const [error, setError] = useState('')
   const [docId, setDocId] = useState(null)
   const [isConnected, setIsConnected] = useState(false)
-  const [showExportMenu, setShowExportMenu] = useState(false)
   const [showChatPanel, setShowChatPanel] = useState(false)
   const [chatMessages, setChatMessages] = useState([])
   const [unreadChat, setUnreadChat] = useState(0)
@@ -46,6 +45,7 @@ export default function SharedDocument() {
   }, [])
 
   const clientID = useMemo(() => `guest-${Math.random().toString(36).slice(2)}`, [])
+  const collabSyncedRef = useRef(false)
   const isApplyingRemote = useRef(false)
   const sendStepsRef = useRef(null)
   const docIdRef = useRef(null)
@@ -54,6 +54,9 @@ export default function SharedDocument() {
 
   useEffect(() => { docIdRef.current = docId }, [docId])
   useEffect(() => { permissionRef.current = permission }, [permission])
+  useEffect(() => () => {
+    if (cursorThrottleRef.current) clearTimeout(cursorThrottleRef.current)
+  }, [])
 
   const editor = useEditor({
     extensions: [
@@ -84,16 +87,14 @@ export default function SharedDocument() {
       }
     },
     onSelectionUpdate: ({ editor: ed }) => {
-      const currentDocId = docIdRef.current
-      if (!currentDocId || !socket.connected || permissionRef.current !== 'edit') return
-      if (cursorThrottleRef.current) return
-      cursorThrottleRef.current = setTimeout(() => { cursorThrottleRef.current = null }, 50)
-      socket.emit('cursor-move', {
-        documentId: currentDocId,
-        position: ed.state.selection.anchor,
-        name: localUser.name,
-        color: localUser.color,
-      })
+      const position = ed.state.selection.anchor
+      if (cursorThrottleRef.current) clearTimeout(cursorThrottleRef.current)
+      cursorThrottleRef.current = setTimeout(() => {
+        cursorThrottleRef.current = null
+        const currentDocId = docIdRef.current
+        if (!currentDocId || !socket.connected || permissionRef.current !== 'edit') return
+        socket.emit('cursor-move', { documentId: currentDocId, position })
+      }, 50)
     },
   })
 
@@ -108,7 +109,7 @@ export default function SharedDocument() {
         setTitle(res.data.title)
         setPermission(res.data.permission)
         setDocId(res.data.id)
-        if (res.data.content && editor.isEmpty) {
+        if (!collabSyncedRef.current && res.data.content && editor.isEmpty) {
           resetEditorCollabState(editor, res.data.content, 0, isApplyingRemote)
         }
         editor.setEditable(res.data.permission === 'edit')
@@ -138,7 +139,7 @@ export default function SharedDocument() {
     docId,
     title,
     {},
-    { enabled: canEdit && !!docId, shareToken }
+    { enabled: canEdit && !!docId, isApplyingRemoteRef: isApplyingRemote, shareToken }
   )
 
   const handleRemoteReset = useCallback(({ content, title: nextTitle }) => {
@@ -146,6 +147,10 @@ export default function SharedDocument() {
     if (content !== undefined) markClean()
     toast('Document restored by owner')
   }, [markClean])
+
+  const handleTitleSync = useCallback((nextTitle) => {
+    if (typeof nextTitle === 'string') setTitle(nextTitle)
+  }, [])
 
   const handleChatMessage = useCallback((msg) => {
     setChatMessages(prev => [...prev, msg])
@@ -168,9 +173,11 @@ export default function SharedDocument() {
     localUser,
     token: shareToken,
     canEdit,
+    collabSyncedRef,
     isApplyingRemoteRef: isApplyingRemote,
     setIsConnected,
     onRemoteReset: handleRemoteReset,
+    onTitleChange: handleTitleSync,
     onChatMessage: handleChatMessage,
     onChatHistory: handleChatHistory,
     onCollabError: handleCollabError,
@@ -195,20 +202,7 @@ export default function SharedDocument() {
 
   const handleSendChat = (text) => {
     if (!docId) return
-    socket.emit('doc-chat', {
-      documentId: docId,
-      text,
-      sender: localUser.name,
-      color: localUser.color,
-    })
-  }
-
-  const handleExport = (format) => {
-    setShowExportMenu(false)
-    const result = exportDocument(editor, title, format)
-    if (result && result !== 'print') {
-      toast.success(`Exported .${result}`)
-    }
+    socket.emit('doc-chat', { documentId: docId, text })
   }
 
   if (loading) {
@@ -226,6 +220,7 @@ export default function SharedDocument() {
           <h2 className="text-base font-semibold text-stone-900 dark:text-stone-100 mb-1.5">Link unavailable</h2>
           <p className="text-xs text-stone-500 dark:text-stone-400 mb-6">{error}</p>
           <button
+            type="button"
             onClick={() => navigate('/login')}
             className="text-xs font-medium text-brand hover:underline"
           >
@@ -285,6 +280,7 @@ export default function SharedDocument() {
             </span>
 
             <button
+              type="button"
               onClick={() => setShowChatPanel(v => !v)}
               className={`p-1.5 rounded relative transition-colors ${
                 showChatPanel
@@ -292,6 +288,8 @@ export default function SharedDocument() {
                   : 'text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-200/60 dark:hover:bg-stone-800'
               }`}
               title="Discussion"
+              aria-label="Toggle discussion panel"
+              aria-pressed={showChatPanel}
             >
               <MessageSquare size={15} />
               {unreadChat > 0 && (
@@ -301,54 +299,14 @@ export default function SharedDocument() {
               )}
             </button>
 
-            <div className="relative">
-              <button
-                onClick={() => setShowExportMenu(v => !v)}
-                className="p-1.5 rounded text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-200/60 dark:hover:bg-stone-800 transition-colors"
-                title="Export"
-              >
-                <Download size={15} />
-              </button>
-
-              {showExportMenu && (
-                <div className="absolute right-0 mt-2 w-44 bg-white dark:bg-[#1c1b19] rounded-lg border border-stone-200 dark:border-stone-800 shadow-lg py-1 z-50 text-xs">
-                  <button
-                    onClick={() => handleExport('md')}
-                    className="w-full text-left px-3 py-2 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center justify-between"
-                  >
-                    <span>Markdown</span>
-                    <span className="text-[10px] text-stone-400 font-mono">.md</span>
-                  </button>
-                  <button
-                    onClick={() => handleExport('txt')}
-                    className="w-full text-left px-3 py-2 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center justify-between"
-                  >
-                    <span>Plain text</span>
-                    <span className="text-[10px] text-stone-400 font-mono">.txt</span>
-                  </button>
-                  <button
-                    onClick={() => handleExport('html')}
-                    className="w-full text-left px-3 py-2 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center justify-between"
-                  >
-                    <span>HTML</span>
-                    <span className="text-[10px] text-stone-400 font-mono">.html</span>
-                  </button>
-                  <div className="border-t border-stone-100 dark:border-stone-800 my-1" />
-                  <button
-                    onClick={() => handleExport('print')}
-                    className="w-full text-left px-3 py-2 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center justify-between"
-                  >
-                    <span>Print / PDF</span>
-                    <span className="text-[10px] text-stone-400">⌘P</span>
-                  </button>
-                </div>
-              )}
-            </div>
+            <ExportMenu editor={editor} title={title} />
 
             <button
+              type="button"
               onClick={toggleTheme}
               className="p-1.5 text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-200/60 dark:hover:bg-stone-800 rounded transition-colors"
               title="Toggle theme"
+              aria-label="Toggle theme"
             >
               {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
             </button>
@@ -356,7 +314,7 @@ export default function SharedDocument() {
         </div>
 
         {canEdit && (
-          <div className={`border-t border-stone-200 dark:border-stone-800 px-4 h-10 flex items-center overflow-x-auto bg-white/80 dark:bg-[#161615]/80 transition-[padding] duration-200 ${showChatPanel ? 'lg:pr-[320px]' : ''}`}>
+          <div className={`border-t border-stone-200 dark:border-stone-800 px-4 bg-white/80 dark:bg-[#161615]/80 transition-[padding] duration-200 ${showChatPanel ? 'lg:pr-[320px]' : ''}`}>
             <EditorToolbar editor={editor} />
           </div>
         )}
@@ -365,7 +323,7 @@ export default function SharedDocument() {
       <div className="flex flex-1 overflow-hidden relative">
         <main className={`flex-1 overflow-y-auto transition-[margin] duration-200 ${showChatPanel ? 'lg:mr-80' : ''}`}>
           <div className="max-w-[740px] mx-auto px-6 sm:px-10 py-10">
-            <div className="bg-white dark:bg-[#181817] border border-stone-200/80 dark:border-stone-800 rounded-xl px-6 sm:px-12 py-10 shadow-xs">
+            <div className="bg-white dark:bg-[#181817] border border-stone-200/80 dark:border-stone-800 rounded-xl px-6 sm:px-12 py-10 shadow-sm">
               <h1 className="doc-title-input mb-6">{title || 'Untitled Document'}</h1>
               <EditorOverlays editor={editor} disabled={!canEdit} />
               <EditorContent editor={editor} />

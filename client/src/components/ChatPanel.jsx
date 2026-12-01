@@ -34,8 +34,10 @@ export default function ChatPanel({ open, messages, onSend, onClose }) {
           Discussion
         </span>
         <button
+          type="button"
           onClick={onClose}
           className="p-1 rounded text-stone-400 hover:text-stone-900 dark:hover:text-stone-100"
+          aria-label="Close discussion panel"
         >
           <X size={14} />
         </button>
@@ -84,6 +86,7 @@ export default function ChatPanel({ open, messages, onSend, onClose }) {
           disabled={!input.trim()}
           className="p-1.5 rounded-md bg-brand text-white hover:opacity-90 disabled:opacity-40 transition-opacity"
           title="Send"
+          aria-label="Send message"
         >
           <Send size={13} />
         </button>

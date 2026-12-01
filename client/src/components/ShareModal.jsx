@@ -37,6 +37,14 @@ export default function ShareModal({ docId, docTitle, headers, onClose }) {
     fetchAccess()
   }, [fetchAccess])
 
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [onClose])
+
   const generateShareLink = async () => {
     setGeneratingLink(true)
     try {
@@ -114,8 +122,10 @@ export default function ShareModal({ docId, docTitle, headers, onClose }) {
             </span>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="text-stone-400 hover:text-stone-900 dark:hover:text-stone-100 p-1 rounded"
+            aria-label="Close share dialog"
           >
             <X size={16} />
           </button>
@@ -153,7 +163,7 @@ export default function ShareModal({ docId, docTitle, headers, onClose }) {
                   onClick={() => { setSharePermission(perm); setShareUrl('') }}
                   className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors ${
                     sharePermission === perm
-                      ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-xs'
+                      ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-sm'
                       : 'text-stone-500 hover:text-stone-700 dark:hover:text-stone-300'
                   }`}
                 >
@@ -266,9 +276,11 @@ export default function ShareModal({ docId, docTitle, headers, onClose }) {
                         {c.permission}
                       </span>
                       <button
+                        type="button"
                         onClick={() => handleRemoveCollaborator(c.userId)}
                         className="p-1 text-stone-400 hover:text-red-600 rounded"
                         title="Remove"
+                        aria-label={`Remove ${c.name}`}
                       >
                         <Trash2 size={13} />
                       </button>

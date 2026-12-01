@@ -1,11 +1,7 @@
-/**
- * Lightweight word-level LCS diffing for version history comparisons.
- */
+import { parseHtmlBody } from './html.js'
 
 export function htmlToPlainText(html = '') {
-  const div = document.createElement('div')
-  div.innerHTML = html || ''
-  return (div.textContent || div.innerText || '').trim()
+  return (parseHtmlBody(html).textContent || '').trim()
 }
 
 /**

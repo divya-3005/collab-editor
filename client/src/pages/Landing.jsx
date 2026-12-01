@@ -7,6 +7,7 @@ import StarterKit from '@tiptap/starter-kit'
 import { TaskList } from '@tiptap/extension-list/task-list'
 import { TaskItem } from '@tiptap/extension-list/task-item'
 import { useTheme } from '../context/useTheme'
+import { hasValidAuthToken } from '../utils/session'
 import EditorToolbar from '../components/EditorToolbar.jsx'
 import EditorOverlays from '../components/EditorOverlays.jsx'
 import { Moon, Sun, ArrowRight, Loader2 } from 'lucide-react'
@@ -28,7 +29,7 @@ export default function Landing() {
   const [launchingDemo, setLaunchingDemo] = useState(false)
 
   useEffect(() => {
-    if (localStorage.getItem('token')) {
+    if (hasValidAuthToken()) {
       navigate('/dashboard')
     }
   }, [navigate])
@@ -134,8 +135,8 @@ export default function Landing() {
 
         {/* Live Writing Sheet */}
         <section className="pb-20">
-          <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#181817] shadow-sm overflow-hidden">
-            <div className="border-b border-stone-200 dark:border-stone-800 px-4 h-10 flex items-center overflow-x-auto bg-stone-50/70 dark:bg-[#141413]">
+          <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#181817] shadow-sm">
+            <div className="border-b border-stone-200 dark:border-stone-800 px-4 bg-stone-50/70 dark:bg-[#141413] rounded-t-xl">
               <EditorToolbar editor={editor} />
             </div>
             <div className="px-6 sm:px-10 py-8">

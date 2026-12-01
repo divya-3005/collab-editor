@@ -38,6 +38,7 @@ export default function HistoryPanel({
         <button
           onClick={onClose}
           className="p-1 rounded text-stone-400 hover:text-stone-900 dark:hover:text-stone-100"
+          aria-label="Close history panel"
         >
           <X size={14} />
         </button>
@@ -51,14 +52,15 @@ export default function HistoryPanel({
             onChange={(e) => setSnapshotName(e.target.value)}
             placeholder="Label (optional)"
             maxLength={100}
-            className="w-full text-xs bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-md px-2.5 py-1.5 outline-none focus:ring-1 focus:ring-brand text-stone-900 dark:text-stone-100"
+            disabled={!!previewingVersion || saving}
+            className="w-full text-xs bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-md px-2.5 py-1.5 outline-none focus:ring-1 focus:ring-brand text-stone-900 dark:text-stone-100 disabled:opacity-50"
           />
           <button
             type="submit"
-            disabled={saving}
+            disabled={saving || !!previewingVersion}
             className="w-full text-xs font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:opacity-90 py-1.5 rounded-md transition-opacity disabled:opacity-50"
           >
-            {saving ? 'Saving…' : 'Save snapshot'}
+            {saving ? 'Saving…' : previewingVersion ? 'Exit preview to save' : 'Save snapshot'}
           </button>
         </form>
       )}

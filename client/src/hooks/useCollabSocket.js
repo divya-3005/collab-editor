@@ -10,10 +10,12 @@ export function useCollabSocket({
   localUser,
   token,
   canEdit = true,
+  collabSyncedRef,
   isApplyingRemoteRef,
   isPreviewingRef,
   setIsConnected,
   onRemoteReset,
+  onTitleChange,
   onChatMessage,
   onChatHistory,
   onCollabError,
@@ -23,13 +25,30 @@ export function useCollabSocket({
   const inFlightRef = useRef(false)
   const inFlightTimerRef = useRef(null)
   const canEditRef = useRef(canEdit)
-  const callbacksRef = useRef({ onRemoteReset, onChatMessage, onChatHistory, onCollabError, onSynced })
+  const fallbackSyncedRef = useRef(false)
+  const syncedRef = collabSyncedRef || fallbackSyncedRef
+
+  const callbacksRef = useRef({
+    onRemoteReset,
+    onTitleChange,
+    onChatMessage,
+    onChatHistory,
+    onCollabError,
+    onSynced,
+  })
 
   useEffect(() => { editorRef.current = editor }, [editor])
   useEffect(() => { canEditRef.current = canEdit }, [canEdit])
   useEffect(() => {
-    callbacksRef.current = { onRemoteReset, onChatMessage, onChatHistory, onCollabError, onSynced }
-  }, [onRemoteReset, onChatMessage, onChatHistory, onCollabError, onSynced])
+    callbacksRef.current = {
+      onRemoteReset,
+      onTitleChange,
+      onChatMessage,
+      onChatHistory,
+      onCollabError,
+      onSynced,
+    }
+  }, [onRemoteReset, onTitleChange, onChatMessage, onChatHistory, onCollabError, onSynced])
 
   const clearInFlight = useCallback(() => {
     inFlightRef.current = false
@@ -94,12 +113,57 @@ export function useCollabSocket({
   useEffect(() => {
     if (!documentId || !localUser || !token) return
 
+    syncedRef.current = false
     setSocketToken(token)
-    socket.connect()
-    socket.emit('join-document', { documentId, user: localUser })
-    socket.emit('get-presence', documentId)
+
+    let presenceLoaded = false
+
+    const applyVersionedSteps = (ed, endVersion, steps, clientIDs) => {
+      if (!Array.isArray(steps) || steps.length === 0) return true
+      if (!Number.isInteger(endVersion)) {
+        applyRemoteSteps(steps, clientIDs)
+        return true
+      }
+
+      const localVersion = getVersion(ed.state)
+      const startVersion = endVersion - steps.length
+
+      if (endVersion <= localVersion) {
+        return false
+      }
+      if (startVersion > localVersion) {
+        socket.emit('collab-resync', { documentId })
+        return false
+      }
+
+      const offset = localVersion - startVersion
+      applyRemoteSteps(steps.slice(offset), clientIDs.slice(offset))
+      return true
+    }
+
+    const joinRoom = () => {
+      presenceLoaded = false
+      const ed = editorRef.current
+      const sinceVersion = syncedRef.current && ed && !ed.isDestroyed ? getVersion(ed.state) : null
+      socket.emit('join-document', {
+        documentId,
+        user: localUser,
+        ...(sinceVersion !== null && { sinceVersion }),
+      })
+    }
+
+    const onConnect = () => {
+      setIsConnected?.(true)
+      joinRoom()
+    }
+
+    const onDisconnect = () => {
+      clearInFlight()
+      setIsConnected?.(false)
+    }
 
     const onCollabInit = ({ baseHtml, baseVersion = 0, steps = [], clientIDs = [] }) => {
+      syncedRef.current = true
       clearInFlight()
       const ed = editorRef.current
       if (!ed || ed.isDestroyed) return
@@ -108,26 +172,42 @@ export function useCollabSocket({
       if (steps.length > 0) {
         applyRemoteSteps(steps, clientIDs)
       }
+      if (!presenceLoaded) {
+        presenceLoaded = true
+        socket.emit('get-presence', documentId)
+      }
       callbacksRef.current.onSynced?.()
     }
 
-    const onCollabSteps = ({ steps, clientIDs }) => {
-      clearInFlight()
+    const onCollabSteps = ({ version, steps, clientIDs }) => {
       if (isPreviewingRef?.current) return
-      applyRemoteSteps(steps, clientIDs)
+      const ed = editorRef.current
+      if (!ed || ed.isDestroyed) return
+      if (!applyVersionedSteps(ed, version, steps, clientIDs)) return
+      clearInFlight()
       sendPendingSteps()
     }
 
-    const onCollabSync = ({ baseHtml, baseVersion = 0, steps = [], clientIDs = [], needsFullSync }) => {
-      clearInFlight()
+    const onCollabSync = ({ baseHtml, baseVersion = 0, version, steps = [], clientIDs = [], needsFullSync }) => {
       const ed = editorRef.current
       if (!ed || ed.isDestroyed) return
+
+      if (!needsFullSync && Number.isInteger(version) && version <= getVersion(ed.state)) {
+        return
+      }
+
+      syncedRef.current = true
+      clearInFlight()
 
       if (needsFullSync) {
         resetEditorCollabState(ed, baseHtml || '', baseVersion, isApplyingRemoteRef)
       }
-      if (steps.length > 0) {
-        applyRemoteSteps(steps, clientIDs)
+      if (steps.length > 0 && !applyVersionedSteps(ed, version, steps, clientIDs)) {
+        return
+      }
+      if (!presenceLoaded) {
+        presenceLoaded = true
+        socket.emit('get-presence', documentId)
       }
       sendPendingSteps()
     }
@@ -140,55 +220,41 @@ export function useCollabSocket({
       callbacksRef.current.onRemoteReset?.({ content, title })
     }
 
-    const onConnect = () => {
-      setIsConnected?.(true)
-      const ed = editorRef.current
-      if (ed && !ed.isDestroyed) {
-        socket.emit('join-document', { documentId, user: localUser })
-        socket.emit('get-presence', documentId)
-      }
-    }
-
-    const onDisconnect = () => {
-      clearInFlight()
-      setIsConnected?.(false)
-    }
-
-    const onReconnect = () => {
-      const ed = editorRef.current
-      if (!ed || ed.isDestroyed) return
-      socket.emit('collab-catch-up', { documentId, version: getVersion(ed.state) })
-    }
-
+    const onDocTitle = ({ title }) => callbacksRef.current.onTitleChange?.(title)
     const onDocChat = (msg) => callbacksRef.current.onChatMessage?.(msg)
     const onChatHistoryEvt = (msgs) => callbacksRef.current.onChatHistory?.(msgs)
     const onErrorEvt = (err) => callbacksRef.current.onCollabError?.(err)
 
-    if (socket.connected) setIsConnected?.(true)
-
+    socket.on('connect', onConnect)
+    socket.on('disconnect', onDisconnect)
     socket.on('collab-init', onCollabInit)
     socket.on('collab-steps', onCollabSteps)
     socket.on('collab-sync', onCollabSync)
     socket.on('collab-reset', onCollabReset)
+    socket.on('doc-title', onDocTitle)
     socket.on('doc-chat', onDocChat)
     socket.on('chat-history', onChatHistoryEvt)
     socket.on('collab-error', onErrorEvt)
-    socket.on('connect', onConnect)
-    socket.on('disconnect', onDisconnect)
-    socket.on('reconnect', onReconnect)
+
+    if (socket.connected) {
+      onConnect()
+    } else {
+      socket.connect()
+    }
 
     return () => {
+      syncedRef.current = false
       clearInFlight()
+      socket.off('connect', onConnect)
+      socket.off('disconnect', onDisconnect)
       socket.off('collab-init', onCollabInit)
       socket.off('collab-steps', onCollabSteps)
       socket.off('collab-sync', onCollabSync)
       socket.off('collab-reset', onCollabReset)
+      socket.off('doc-title', onDocTitle)
       socket.off('doc-chat', onDocChat)
       socket.off('chat-history', onChatHistoryEvt)
       socket.off('collab-error', onErrorEvt)
-      socket.off('connect', onConnect)
-      socket.off('disconnect', onDisconnect)
-      socket.off('reconnect', onReconnect)
       socket.disconnect()
     }
   }, [
@@ -198,6 +264,7 @@ export function useCollabSocket({
     clearInFlight,
     applyRemoteSteps,
     sendPendingSteps,
+    syncedRef,
     isApplyingRemoteRef,
     isPreviewingRef,
     setIsConnected,

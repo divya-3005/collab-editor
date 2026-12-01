@@ -78,6 +78,8 @@ export function usePresence(documentId) {
 
       timeouts.forEach(clearTimeout)
       timeouts.clear()
+      setRemoteUsers(new Map())
+      setConnectedUsers(1)
     }
   }, [documentId])
 

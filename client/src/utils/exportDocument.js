@@ -1,6 +1,4 @@
-/**
- * Document export utilities (Markdown, HTML, Plain Text, Print/PDF).
- */
+import { parseHtmlBody } from './html.js'
 
 export function escapeHtml(str = '') {
   return String(str)
@@ -95,8 +93,7 @@ function nodeToMarkdown(node, listDepth = 0) {
 }
 
 export function htmlToMarkdown(html = '') {
-  const container = document.createElement('div')
-  container.innerHTML = html || ''
+  const container = parseHtmlBody(html)
   return Array.from(container.childNodes)
     .map(n => nodeToMarkdown(n))
     .join('')
@@ -106,8 +103,10 @@ export function htmlToMarkdown(html = '') {
 
 export function exportDocument(editor, title, format) {
   if (!editor) return null
-  const rawTitle = title || 'Untitled Document'
-  const safeFileBase = rawTitle.replace(/[^a-zA-Z0-9_-]/g, '_')
+  const rawTitle = (title || 'Untitled Document').trim() || 'Untitled Document'
+  // Strip only characters invalid in filenames so Unicode titles are preserved cleanly.
+  // eslint-disable-next-line no-control-regex
+  const safeFileBase = rawTitle.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_')
 
   if (format === 'print') {
     window.print()
@@ -158,6 +157,6 @@ export function exportDocument(editor, title, format) {
   a.href = url
   a.download = `${safeFileBase}.${fileExt}`
   a.click()
-  URL.revokeObjectURL(url)
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
   return fileExt
 }

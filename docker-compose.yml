@@ -22,18 +22,12 @@ services:
     environment:
       - PORT=3001
       - DATABASE_URL=postgresql://collab:collab123@postgres:5432/collabeditor?schema=public
-      - JWT_SECRET=local_dev_secret_key_123
+      - JWT_SECRET=local_dev_jwt_secret_key_for_collabdocs_123456
       - CLIENT_URL=http://localhost:5173
-      - GOOGLE_CLIENT_ID=provide_in_env_file
-      - GOOGLE_CLIENT_SECRET=provide_in_env_file
-      - GOOGLE_CALLBACK_URL=http://localhost:3001/api/auth/google/callback
-    env_file:
-      - ./server/.env
     depends_on:
       postgres:
         condition: service_healthy
     volumes:
-      # Mount source code for live-reloading (excluding node_modules)
       - ./server/src:/app/src
       - ./server/prisma:/app/prisma
 
@@ -43,12 +37,9 @@ services:
       - "5173:5173"
     environment:
       - VITE_API_URL=http://localhost:3001/api
-    env_file:
-      - ./client/.env
     depends_on:
       - server
     volumes:
-      # Mount source code for live-reloading (excluding node_modules)
       - ./client/src:/app/src
       - ./client/public:/app/public
 

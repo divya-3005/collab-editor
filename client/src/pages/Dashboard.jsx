@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { useTheme } from '../context/useTheme'
 import { useAuthHeaders } from '../hooks/useAuthHeaders.js'
+import { getStoredUser } from '../utils/session'
 import ShareModal from '../components/ShareModal.jsx'
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:3001/api'
@@ -47,12 +48,10 @@ function highlightMatch(text, query) {
 }
 
 function UserAvatar({ name }) {
-  const initials = (name || 'U')
-    .split(' ')
-    .map(n => n[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase()
+  const cleaned = (name || '').trim()
+  const initials = cleaned
+    ? cleaned.split(/\s+/).map(n => n[0]).join('').slice(0, 2).toUpperCase()
+    : 'U'
   return (
     <div className="w-7 h-7 rounded-md bg-stone-800 text-white dark:bg-stone-200 dark:text-stone-900 flex items-center justify-center text-[11px] font-semibold flex-shrink-0 select-none">
       {initials}
@@ -100,7 +99,7 @@ export default function Dashboard() {
   const navigate = useNavigate()
   const { theme, toggleTheme } = useTheme()
   const headers = useAuthHeaders()
-  const user = JSON.parse(localStorage.getItem('user') || '{}')
+  const user = getStoredUser()
 
   const fetchDocuments = useCallback(async () => {
     try {
@@ -259,6 +258,7 @@ export default function Dashboard() {
               onClick={toggleTheme}
               className="p-1.5 text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 rounded-md transition-colors"
               title="Toggle theme"
+              aria-label="Toggle theme"
             >
               {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
             </button>
@@ -348,7 +348,7 @@ export default function Dashboard() {
                 onClick={() => setFilterTab('all')}
                 className={`px-3 py-1 rounded-md transition-colors ${
                   filterTab === 'all'
-                    ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-xs'
+                    ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-sm'
                     : 'text-stone-500 hover:text-stone-900 dark:hover:text-stone-100'
                 }`}
               >
@@ -358,7 +358,7 @@ export default function Dashboard() {
                 onClick={() => setFilterTab('starred')}
                 className={`px-3 py-1 rounded-md transition-colors ${
                   filterTab === 'starred'
-                    ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-xs'
+                    ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-sm'
                     : 'text-stone-500 hover:text-stone-900 dark:hover:text-stone-100'
                 }`}
               >
@@ -368,7 +368,7 @@ export default function Dashboard() {
                 onClick={() => setFilterTab('shared')}
                 className={`px-3 py-1 rounded-md transition-colors ${
                   filterTab === 'shared'
-                    ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-xs'
+                    ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-sm'
                     : 'text-stone-500 hover:text-stone-900 dark:hover:text-stone-100'
                 }`}
               >
@@ -391,6 +391,7 @@ export default function Dashboard() {
                   <button
                     onClick={() => setSearchQuery('')}
                     className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600 dark:hover:text-stone-300 p-0.5"
+                    aria-label="Clear search"
                   >
                     <X size={12} />
                   </button>
@@ -401,6 +402,7 @@ export default function Dashboard() {
                 onClick={() => setSortOrder((s) => (s === 'recent' ? 'title' : 'recent'))}
                 className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#181817] rounded-lg text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100 transition-colors"
                 title="Change sort order"
+                aria-label="Change sort order"
               >
                 <ArrowUpDown size={13} />
                 <span className="hidden md:inline">{sortOrder === 'recent' ? 'Recent' : 'A-Z'}</span>
@@ -411,10 +413,11 @@ export default function Dashboard() {
                   onClick={() => setViewMode('grid')}
                   className={`p-1.5 rounded-md transition-colors ${
                     viewMode === 'grid'
-                      ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-xs'
+                      ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-sm'
                       : 'text-stone-500 hover:text-stone-900 dark:hover:text-stone-100'
                   }`}
                   title="Grid view"
+                  aria-label="Grid view"
                 >
                   <LayoutGrid size={13} />
                 </button>
@@ -422,10 +425,11 @@ export default function Dashboard() {
                   onClick={() => setViewMode('list')}
                   className={`p-1.5 rounded-md transition-colors ${
                     viewMode === 'list'
-                      ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-xs'
+                      ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-sm'
                       : 'text-stone-500 hover:text-stone-900 dark:hover:text-stone-100'
                   }`}
                   title="List view"
+                  aria-label="List view"
                 >
                   <ListIcon size={13} />
                 </button>
@@ -447,9 +451,10 @@ export default function Dashboard() {
             <p className="text-xs text-stone-500 mb-5">Create a new document to get started.</p>
             <button
               onClick={() => createDocument('blank')}
-              className="inline-flex items-center gap-1.5 bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-medium px-4 py-2 rounded-lg text-xs"
+              disabled={creating}
+              className="inline-flex items-center gap-1.5 bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-medium px-4 py-2 rounded-lg text-xs disabled:opacity-50"
             >
-              <Plus size={14} /> New document
+              <Plus size={14} /> {creating ? 'Creating…' : 'New document'}
             </button>
           </div>
         ) : filteredDocs.length === 0 ? (
@@ -481,9 +486,10 @@ export default function Dashboard() {
                         className={`p-0.5 rounded transition-colors flex-shrink-0 ${
                           isStarred
                             ? 'text-amber-500'
-                            : 'text-stone-300 dark:text-stone-700 hover:text-stone-500 opacity-0 group-hover:opacity-100'
+                            : 'text-stone-300 dark:text-stone-700 hover:text-stone-500 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
                         }`}
                         title={isStarred ? 'Unstar' : 'Star'}
+                        aria-label={isStarred ? 'Unstar document' : 'Star document'}
                       >
                         <Star size={14} className={isStarred ? 'fill-amber-500' : ''} />
                       </button>
@@ -503,12 +509,13 @@ export default function Dashboard() {
                       )}
                     </div>
 
-                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <div className="flex items-center gap-0.5 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity">
                       {isOwner && (
                         <button
                           onClick={(e) => handleOpenShare(doc, e)}
                           className="p-1 rounded text-stone-400 hover:text-stone-700 dark:hover:text-stone-200"
                           title="Share"
+                          aria-label="Share document"
                         >
                           <Share2 size={13} />
                         </button>
@@ -518,6 +525,7 @@ export default function Dashboard() {
                         disabled={duplicatingId === doc.id}
                         className="p-1 rounded text-stone-400 hover:text-stone-700 dark:hover:text-stone-200"
                         title="Duplicate"
+                        aria-label="Duplicate document"
                       >
                         <Copy size={13} />
                       </button>
@@ -527,6 +535,7 @@ export default function Dashboard() {
                           disabled={deletingId === doc.id}
                           className="p-1 rounded text-stone-400 hover:text-red-600"
                           title="Delete"
+                          aria-label="Delete document"
                         >
                           <Trash2 size={13} />
                         </button>
@@ -560,8 +569,9 @@ export default function Dashboard() {
                       className={`p-1 rounded transition-colors ${
                         isStarred
                           ? 'text-amber-500'
-                          : 'text-stone-300 dark:text-stone-700 hover:text-stone-500 opacity-0 group-hover:opacity-100'
+                          : 'text-stone-300 dark:text-stone-700 hover:text-stone-500 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
                       }`}
+                      aria-label={isStarred ? 'Unstar document' : 'Star document'}
                     >
                       <Star size={13} className={isStarred ? 'fill-amber-500' : ''} />
                     </button>
@@ -589,12 +599,13 @@ export default function Dashboard() {
                       )}
                     </div>
 
-                    <div className="w-24 flex justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <div className="w-24 flex justify-end gap-1 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity">
                       {isOwner && (
                         <button
                           onClick={(e) => handleOpenShare(doc, e)}
                           className="p-1.5 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 rounded"
                           title="Share"
+                          aria-label="Share document"
                         >
                           <Share2 size={13} />
                         </button>
@@ -604,6 +615,7 @@ export default function Dashboard() {
                         disabled={duplicatingId === doc.id}
                         className="p-1.5 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 rounded"
                         title="Duplicate"
+                        aria-label="Duplicate document"
                       >
                         <Copy size={13} />
                       </button>
@@ -613,6 +625,7 @@ export default function Dashboard() {
                           disabled={deletingId === doc.id}
                           className="p-1.5 text-stone-400 hover:text-red-600 rounded"
                           title="Delete"
+                          aria-label="Delete document"
                         >
                           <Trash2 size={13} />
                         </button>

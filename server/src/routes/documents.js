@@ -3,20 +3,28 @@ import jwt from 'jsonwebtoken'
 import prisma from '../lib/prisma.js'
 import { authenticate } from '../middleware/auth.js'
 import { sanitizeHtml } from '../utils/sanitize.js'
-import { evictDocument, updateCheckpoint } from '../ot/collab.js'
+import { evictDocument, peekCollabState, resetDocument, updateCheckpoint } from '../ot/collab.js'
 
 const router = express.Router()
 
 const VALID_PERMISSIONS = new Set(['view', 'edit'])
 const SHARE_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
+const NAMED_ENTITIES = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+}
+
 export function summarizeContent(html = '') {
   const text = String(html)
     .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Math.min(0x10ffff, Number(dec))))
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(Math.min(0x10ffff, parseInt(hex, 16))))
+    .replace(/&(nbsp|amp|lt|gt|quot|apos);/gi, (_, name) => NAMED_ENTITIES[name.toLowerCase()] ?? ' ')
     .replace(/\s+/g, ' ')
     .trim()
 
@@ -47,14 +55,54 @@ export async function getDocumentAccess(documentId, userId) {
   return { document, role: null }
 }
 
-function isMissingTableError(err) {
-  return err?.code === 'P2021' || err?.code === 'P2022'
+function canWriteContent(documentId, safeContent, collabVersion) {
+  if (safeContent === undefined) return false
+  const state = peekCollabState(documentId)
+  if (!state) return true
+  if (Number.isInteger(collabVersion)) {
+    return collabVersion >= state.lastSavedVersion
+  }
+  return state.steps.length === 0
+}
+
+async function withVersionRetry(fn) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await fn()
+    } catch (err) {
+      if (err?.code === 'P2002' && attempt < 2) continue
+      throw err
+    }
+  }
+}
+
+async function createNextVersion(tx, documentId, data) {
+  const lastVersion = await tx.documentVersion.findFirst({
+    where: { documentId },
+    orderBy: { versionNumber: 'desc' },
+  })
+  const versionNumber = lastVersion ? lastVersion.versionNumber + 1 : 1
+  return tx.documentVersion.create({
+    data: { documentId, versionNumber, ...data },
+  })
+}
+
+async function kickMatchingSockets(io, documentId, predicate, errorMessage) {
+  if (!io) return
+  const sockets = await io.in(documentId).fetchSockets()
+  for (const s of sockets) {
+    if (!predicate(s)) continue
+    s.emit('collab-error', { error: errorMessage, fatal: true })
+    s.leave(documentId)
+    s.data.currentDocumentId = null
+    s.data.canEdit = false
+  }
 }
 
 router.get('/', authenticate, async (req, res) => {
   try {
-    const page = Math.max(1, parseInt(req.query.page) || 1)
-    const limit = Math.min(500, Math.max(1, parseInt(req.query.limit) || 20))
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1)
+    const limit = Math.min(500, Math.max(1, parseInt(req.query.limit, 10) || 20))
     const skip = (page - 1) * limit
 
     const whereClause = {
@@ -176,18 +224,27 @@ router.patch('/:id', authenticate, async (req, res) => {
     }
 
     const safeContent = typeof content === 'string' ? sanitizeHtml(content) : undefined
-    const safeTitle = typeof title === 'string' ? title.slice(0, 200) : undefined
+    const safeTitle = typeof title === 'string' ? (title.trim() || 'Untitled Document').slice(0, 200) : undefined
+    const acceptContent = canWriteContent(req.params.id, safeContent, collabVersion)
+
+    if (!acceptContent && safeTitle === undefined) {
+      return res.json(document)
+    }
 
     const updated = await prisma.document.update({
       where: { id: req.params.id },
       data: {
-        ...(safeContent !== undefined && { content: safeContent }),
-        ...(safeTitle !== undefined && { title: safeTitle || 'Untitled Document' }),
+        ...(acceptContent && { content: safeContent }),
+        ...(safeTitle !== undefined && { title: safeTitle }),
       },
     })
 
-    if (safeContent !== undefined && Number.isInteger(collabVersion)) {
+    if (acceptContent && Number.isInteger(collabVersion)) {
       updateCheckpoint(req.params.id, safeContent, collabVersion)
+    }
+
+    if (safeTitle !== undefined && updated.title !== document.title) {
+      req.app.get('io')?.to(req.params.id).emit('doc-title', { title: updated.title })
     }
 
     res.json(updated)
@@ -205,6 +262,14 @@ router.delete('/:id', authenticate, async (req, res) => {
 
     await prisma.document.delete({ where: { id: req.params.id } })
     evictDocument(req.params.id)
+    req.app.get('roomChatHistory')?.delete(req.params.id)
+
+    const io = req.app.get('io')
+    if (io) {
+      io.to(req.params.id).emit('collab-error', { error: 'This document was deleted', fatal: true })
+      io.in(req.params.id).socketsLeave(req.params.id)
+    }
+
     res.json({ message: 'Document deleted' })
   } catch (err) {
     console.error(err)
@@ -223,25 +288,19 @@ router.post('/:id/share', authenticate, async (req, res) => {
     if (!document) return res.status(404).json({ error: 'Document not found' })
     if (document.ownerId !== req.userId) return res.status(403).json({ error: 'Access denied' })
 
-    let shareId = null
-    try {
-      const linkRecord = await prisma.shareLink.create({
-        data: {
-          documentId: req.params.id,
-          permission,
-          expiresAt: new Date(Date.now() + SHARE_TTL_MS),
-        },
-      })
-      shareId = linkRecord.id
-    } catch (err) {
-      if (!isMissingTableError(err)) throw err
-    }
+    const linkRecord = await prisma.shareLink.create({
+      data: {
+        documentId: req.params.id,
+        permission,
+        expiresAt: new Date(Date.now() + SHARE_TTL_MS),
+      },
+    })
 
     const shareToken = jwt.sign(
       {
         documentId: req.params.id,
         permission,
-        ...(shareId && { shareId }),
+        shareId: linkRecord.id,
         type: 'share',
       },
       process.env.JWT_SECRET,
@@ -249,7 +308,7 @@ router.post('/:id/share', authenticate, async (req, res) => {
     )
 
     res.json({
-      shareId,
+      shareId: linkRecord.id,
       shareUrl: `${process.env.CLIENT_URL}/share/${shareToken}`,
       permission,
     })
@@ -265,24 +324,20 @@ router.get('/:id/access', authenticate, async (req, res) => {
     if (!document) return res.status(404).json({ error: 'Document not found' })
     if (document.ownerId !== req.userId) return res.status(403).json({ error: 'Access denied' })
 
-    const collaborators = await prisma.documentShare.findMany({
-      where: { documentId: req.params.id },
-      include: { user: { select: { id: true, name: true, email: true } } },
-    })
-
-    let shareLinks = []
-    try {
-      shareLinks = await prisma.shareLink.findMany({
+    const [collaborators, shareLinks] = await Promise.all([
+      prisma.documentShare.findMany({
+        where: { documentId: req.params.id },
+        include: { user: { select: { id: true, name: true, email: true } } },
+      }),
+      prisma.shareLink.findMany({
         where: {
           documentId: req.params.id,
           revoked: false,
           expiresAt: { gt: new Date() },
         },
         orderBy: { createdAt: 'desc' },
-      })
-    } catch (err) {
-      if (!isMissingTableError(err)) throw err
-    }
+      }),
+    ])
 
     res.json({
       collaborators: collaborators.map(c => ({
@@ -305,14 +360,17 @@ router.delete('/:id/shares/:shareId', authenticate, async (req, res) => {
     if (!document) return res.status(404).json({ error: 'Document not found' })
     if (document.ownerId !== req.userId) return res.status(403).json({ error: 'Access denied' })
 
-    try {
-      await prisma.shareLink.updateMany({
-        where: { id: req.params.shareId, documentId: req.params.id },
-        data: { revoked: true },
-      })
-    } catch (err) {
-      if (!isMissingTableError(err)) throw err
-    }
+    await prisma.shareLink.updateMany({
+      where: { id: req.params.shareId, documentId: req.params.id },
+      data: { revoked: true },
+    })
+
+    await kickMatchingSockets(
+      req.app.get('io'),
+      req.params.id,
+      s => s.data.shareId === req.params.shareId,
+      'This share link was revoked'
+    )
 
     res.json({ message: 'Share link revoked' })
   } catch (err) {
@@ -369,6 +427,14 @@ router.delete('/:id/collaborators/:userId', authenticate, async (req, res) => {
     await prisma.documentShare.deleteMany({
       where: { documentId: req.params.id, userId: req.params.userId },
     })
+
+    await kickMatchingSockets(
+      req.app.get('io'),
+      req.params.id,
+      s => s.data.tokenType === 'auth' && s.data.userId === req.params.userId,
+      'Your access to this document was removed'
+    )
+
     res.json({ message: 'Collaborator removed' })
   } catch (err) {
     console.error(err)
@@ -377,7 +443,15 @@ router.delete('/:id/collaborators/:userId', authenticate, async (req, res) => {
 })
 
 async function verifyShareToken(shareToken) {
-  const decoded = jwt.verify(shareToken, process.env.JWT_SECRET)
+  let decoded
+  try {
+    decoded = jwt.verify(shareToken, process.env.JWT_SECRET)
+  } catch {
+    const err = new Error('Invalid or expired share link')
+    err.status = 401
+    throw err
+  }
+
   if (decoded.type !== 'share' || !VALID_PERMISSIONS.has(decoded.permission)) {
     const err = new Error('Invalid token type')
     err.status = 401
@@ -385,16 +459,11 @@ async function verifyShareToken(shareToken) {
   }
 
   if (decoded.shareId) {
-    try {
-      const link = await prisma.shareLink.findUnique({ where: { id: decoded.shareId } })
-      if (!link || link.revoked || link.expiresAt < new Date()) {
-        const err = new Error('This share link has been revoked or expired')
-        err.status = 401
-        throw err
-      }
-    } catch (err) {
-      if (err.status) throw err
-      if (!isMissingTableError(err)) throw err
+    const link = await prisma.shareLink.findUnique({ where: { id: decoded.shareId } })
+    if (!link || link.revoked || link.expiresAt < new Date()) {
+      const err = new Error('This share link has been revoked or expired')
+      err.status = 401
+      throw err
     }
   }
 
@@ -409,7 +478,9 @@ router.get('/shared/:shareToken', async (req, res) => {
 
     res.json({ ...document, permission: decoded.permission })
   } catch (err) {
-    res.status(err.status || 401).json({ error: err.message || 'Invalid or expired share link' })
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    console.error(err)
+    res.status(500).json({ error: 'Server error' })
   }
 })
 
@@ -425,7 +496,14 @@ router.patch('/shared/:shareToken', async (req, res) => {
       return res.status(400).json({ error: 'Content must be a string' })
     }
 
+    const existing = await prisma.document.findUnique({ where: { id: decoded.documentId } })
+    if (!existing) return res.status(404).json({ error: 'Document not found' })
+
     const safeContent = sanitizeHtml(content)
+    if (!canWriteContent(decoded.documentId, safeContent, collabVersion)) {
+      return res.json(existing)
+    }
+
     const updated = await prisma.document.update({
       where: { id: decoded.documentId },
       data: { content: safeContent },
@@ -437,7 +515,9 @@ router.patch('/shared/:shareToken', async (req, res) => {
 
     res.json(updated)
   } catch (err) {
-    res.status(err.status || 401).json({ error: err.message || 'Invalid or expired share link' })
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    console.error(err)
+    res.status(500).json({ error: 'Server error' })
   }
 })
 
@@ -448,24 +528,15 @@ router.post('/:id/snapshot', authenticate, async (req, res) => {
     if (role !== 'owner' && role !== 'edit') return res.status(403).json({ error: 'Access denied' })
 
     const rawName = typeof req.body.name === 'string' ? req.body.name.trim().slice(0, 100) : null
-
-    const snapshot = await prisma.$transaction(async (tx) => {
-      const lastVersion = await tx.documentVersion.findFirst({
-        where: { documentId: req.params.id },
-        orderBy: { versionNumber: 'desc' },
-      })
-      const newVersionNumber = lastVersion ? lastVersion.versionNumber + 1 : 1
-
-      return tx.documentVersion.create({
-        data: {
-          documentId: req.params.id,
-          versionNumber: newVersionNumber,
+    const snapshot = await withVersionRetry(() =>
+      prisma.$transaction((tx) =>
+        createNextVersion(tx, req.params.id, {
           title: document.title,
           content: document.content,
           name: rawName || null,
-        },
-      })
-    })
+        })
+      )
+    )
 
     res.status(201).json(snapshot)
   } catch (err) {
@@ -528,29 +599,28 @@ router.post('/:id/versions/:versionId/restore', authenticate, async (req, res) =
       return res.status(404).json({ error: 'Version not found' })
     }
 
-    const updatedDocument = await prisma.$transaction(async (tx) => {
-      const restored = await tx.document.update({
-        where: { id: req.params.id },
-        data: { title: version.title, content: version.content },
-      })
+    const updatedDocument = await withVersionRetry(() =>
+      prisma.$transaction(async (tx) => {
+        const restored = await tx.document.update({
+          where: { id: req.params.id },
+          data: { title: version.title, content: version.content },
+        })
 
-      const lastVersion = await tx.documentVersion.findFirst({
-        where: { documentId: req.params.id },
-        orderBy: { versionNumber: 'desc' },
-      })
-      const newVersionNumber = lastVersion ? lastVersion.versionNumber + 1 : 1
-
-      await tx.documentVersion.create({
-        data: {
-          documentId: req.params.id,
-          versionNumber: newVersionNumber,
+        await createNextVersion(tx, req.params.id, {
           title: version.title,
           content: version.content,
           name: `Restored from Version ${version.versionNumber}`,
-        },
-      })
+        })
 
-      return restored
+        return restored
+      })
+    )
+
+    resetDocument(req.params.id, updatedDocument.content)
+    req.app.get('io')?.to(req.params.id).emit('collab-reset', {
+      content: updatedDocument.content,
+      title: updatedDocument.title,
+      version: 0,
     })
 
     res.json(updatedDocument)

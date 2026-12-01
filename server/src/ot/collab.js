@@ -1,4 +1,4 @@
-export const MAX_STEPS_PER_DOC = 500
+export const MAX_STEPS_PER_DOC = 2000
 
 const documentStates = new Map()
 const evictionTimers = new Map()
@@ -9,6 +9,7 @@ export function initCollabState(documentId, initialHtml = '') {
     documentStates.set(documentId, {
       baseHtml: initialHtml || '',
       baseVersion: 0,
+      lastSavedVersion: 0,
       version: 0,
       steps: [],
     })
@@ -20,30 +21,38 @@ export function getCollabState(documentId) {
   return initCollabState(documentId, '')
 }
 
+export function peekCollabState(documentId) {
+  return documentStates.get(documentId) || null
+}
+
+// Keep baseHtml aligned with baseVersion: never prune steps without a saved checkpoint,
+// otherwise full-sync replays older HTML against newer step indices.
 export function addSteps(documentId, steps, clientID) {
   const state = getCollabState(documentId)
+  if (state.steps.length + steps.length > MAX_STEPS_PER_DOC) {
+    return null
+  }
 
   for (const step of steps) {
     state.steps.push({ step, clientID })
   }
   state.version += steps.length
-
-  if (state.steps.length > MAX_STEPS_PER_DOC) {
-    const pruneCount = state.steps.length - MAX_STEPS_PER_DOC
-    state.steps = state.steps.slice(pruneCount)
-    state.baseVersion += pruneCount
-  }
-
   return state.version
 }
 
-// Advance baseHtml when an idle client persists confirmed HTML so the buffer
-// stays small over long sessions while still supporting mid-session joins.
 export function updateCheckpoint(documentId, html, version) {
   const state = documentStates.get(documentId)
   if (!state) return false
   if (typeof version !== 'number' || !Number.isInteger(version)) return false
-  if (version <= state.baseVersion || version > state.version) return false
+  if (version < state.baseVersion || version > state.version) return false
+
+  if (version > state.lastSavedVersion) {
+    state.lastSavedVersion = version
+  }
+  if (version === state.baseVersion) {
+    state.baseHtml = html || ''
+    return true
+  }
 
   const dropCount = version - state.baseVersion
   state.steps = state.steps.slice(dropCount)
@@ -55,23 +64,23 @@ export function updateCheckpoint(documentId, html, version) {
 export function getStepsSince(documentId, fromVersion) {
   const state = getCollabState(documentId)
 
-  if (fromVersion >= state.version) {
-    return {
-      steps: [],
-      clientIDs: [],
-      currentVersion: state.version,
-      baseVersion: state.baseVersion,
-      needsFullSync: false,
-    }
-  }
-
-  if (fromVersion < state.baseVersion) {
+  if (!Number.isInteger(fromVersion) || fromVersion < state.baseVersion || fromVersion > state.version) {
     return {
       steps: [],
       clientIDs: [],
       currentVersion: state.version,
       baseVersion: state.baseVersion,
       needsFullSync: true,
+    }
+  }
+
+  if (fromVersion === state.version) {
+    return {
+      steps: [],
+      clientIDs: [],
+      currentVersion: state.version,
+      baseVersion: state.baseVersion,
+      needsFullSync: false,
     }
   }
 
@@ -98,13 +107,15 @@ export function getFullSyncState(documentId) {
 
 export function resetDocument(documentId, newHtml = '') {
   cancelEviction(documentId)
-  documentStates.set(documentId, {
+  const fresh = {
     baseHtml: newHtml || '',
     baseVersion: 0,
+    lastSavedVersion: 0,
     version: 0,
     steps: [],
-  })
-  return documentStates.get(documentId)
+  }
+  documentStates.set(documentId, fresh)
+  return fresh
 }
 
 export function evictDocument(documentId) {
